@@ -1,0 +1,9 @@
+- name: Stop runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Mark fixture stopped
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/runtime.txt"
+        content: "stopped\n"
+        mode: "0600"

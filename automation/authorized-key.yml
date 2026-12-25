@@ -1,0 +1,18 @@
+---
+# One key line of the SSH login user, set or revoked; Studio rotates its key with it (workflows.rotate_ssh_key).
+- name: Set one SSH key of the login user
+  hosts: managed
+  gather_facts: false
+  tasks:
+    - name: Authorize the key
+      when: vpsmith_key_state == "present"
+      ansible.builtin.lineinfile:
+        path: ~/.ssh/authorized_keys
+        line: "{{ vpsmith_public_key }}"
+
+    - name: Revoke the key wherever it appears, whatever options or comment its line carries
+      when: vpsmith_key_state == "absent"
+      ansible.builtin.lineinfile:
+        path: ~/.ssh/authorized_keys
+        regexp: "{{ vpsmith_key_pattern }}"
+        state: absent

@@ -1,0 +1,9 @@
+- name: Start runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Mark fixture running
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/runtime.txt"
+        content: "running\n"
+        mode: "0600"

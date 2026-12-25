@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Beispiel übernehmen{% endblock %}
+{% block content %}
+  <h1>{{ package.display_name }} <small>{{ package.id }} · {{ package.kind }} · {{ package.version }}</small></h1>
+  <p>Beim Übernehmen kopiert Studio diese Dateien ins Projekt-Repo und speichert sie sofort mit Git. Danach öffnet der Editor; die Freigabe planst du von dort.</p>
+  <div class="inline"><form class="inline" method="post" action="/project/examples/adopt">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="package_id" value="{{ package.id }}"><button class="primary">Beispiel übernehmen</button></form> <a class="button secondary" href="/packages">Abbrechen</a></div>
+  {% if package.inputs %}
+    <section>
+      <h2>Eingaben</h2>
+      <ul>
+        {% for input in package.inputs %}
+          <li>{{ input.label or input.id }} ({{ input.type }}{% if input.required %}, Pflicht{% endif %}){% if input.help %} — {{ input.help }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+  {% if package.secrets %}
+    <section>
+      <h2>Secrets</h2>
+      <ul>
+        {% for secret in package.secrets %}
+          <li>{{ secret.label or secret.id }} ({{ secret.source }})</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+  {% if package.persistent_paths %}
+    <section>
+      <h2>Persistente Pfade</h2>
+      <ul>
+        {% for path in package.persistent_paths %}
+          <li><code>{{ path }}</code></li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+  <section>
+    <h2>Dateien</h2>
+    <ul>
+      {% for file in files %}
+        <li><code>{{ file }}</code></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endblock %}

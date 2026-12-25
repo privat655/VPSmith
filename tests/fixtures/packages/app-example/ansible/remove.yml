@@ -1,0 +1,8 @@
+- name: Remove runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Remove fixture runtime integration
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

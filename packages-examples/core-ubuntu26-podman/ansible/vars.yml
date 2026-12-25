@@ -1,0 +1,30 @@
+# Shared by every Core lifecycle playbook. App packages rely on the names marked "interface" (see README.md).
+core_root: /srv/vpsmith/core-ubuntu26-podman
+
+# Interface: the unprivileged account that owns every rootless container. It has no sudo and no login shell.
+runtime_user: vpsmith-run
+runtime_home: /home/vpsmith-run
+quadlet_dir: /home/vpsmith-run/.config/containers/systemd
+runtime_uid: "{{ ansible_facts['getent_passwd'][runtime_user][1] }}"
+# Interface: the fixed subordinate IDs of the runtime user (with UserNS=nomap, container UID n is host UID
+# start + n). Safety points keep these numeric owners, so every server of a project needs the same range.
+# 165536 is what useradd assigns after the cloud-init SSH user on a fresh image; apply never moves an
+# existing account's range.
+runtime_subid_start: 165536
+runtime_subid_count: 65536
+runtime_subid_lines:
+  - "/etc/subuid:{{ runtime_subid_start }}:{{ runtime_subid_count }}"
+  - "/etc/subgid:{{ runtime_subid_start }}:{{ runtime_subid_count }}"
+# Environment of every rootless task; script(1) needs a shell because the account has none.
+runtime_env:
+  HOME: "{{ runtime_home }}"
+  SHELL: /bin/sh
+  XDG_RUNTIME_DIR: "/run/user/{{ runtime_uid }}"
+
+# Images are pinned by digest; the comment names the upstream tag.
+caddy_image: docker.io/library/caddy@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b  # 2.11.4-alpine
+authelia_image: docker.io/authelia/authelia@sha256:1b363e9279e742397966333f364e0876ae02bf5c876de73e83af6d48c57ff51b  # 4.39.20
+
+core_swap: "{{ swap | default('auto') | string }}"
+core_tls_mode: "{{ tls_mode | default('public') }}"
+core_admin_user: "{{ authelia_admin_user | default('admin') }}"

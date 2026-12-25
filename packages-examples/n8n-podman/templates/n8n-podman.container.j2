@@ -1,0 +1,31 @@
+# Managed by VPSmith package n8n-podman; Apply overwrites local edits.
+[Unit]
+Description=n8n automation
+After=n8n-podman-postgres.service
+Wants=n8n-podman-postgres.service
+
+[Container]
+ContainerName=n8n-podman
+Image={{ n8n_image }}
+Network=n8n-podman-edge.network
+Network=n8n-podman-internal.network
+NetworkAlias=n8n-podman
+UserNS=nomap
+EnvironmentFile={{ secret_dir }}/n8n-podman.env
+Volume={{ app_root }}/n8n:/home/node/.n8n
+Volume={{ secret_dir }}/n8n-podman.db-password:/run/secrets/postgres_password:ro
+Volume={{ secret_dir }}/n8n-podman.encryption-key:/run/secrets/n8n_encryption_key:ro
+NoNewPrivileges=true
+DropCapability=all
+PidsLimit=1024
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=2048
+
+[Install]
+WantedBy=default.target

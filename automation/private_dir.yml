@@ -1,0 +1,14 @@
+---
+# A root-owned 0700 directory for files a package writes for VPSmith (for example recovered secrets).
+- name: Create a private VPSmith result directory
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Create private result directory
+      ansible.builtin.file:
+        path: "{{ vpsmith_private_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"

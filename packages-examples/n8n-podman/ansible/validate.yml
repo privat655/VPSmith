@@ -1,0 +1,102 @@
+---
+- name: Validate n8n reference module
+  hosts: all
+  gather_facts: false
+  become: true
+  # Assertions parse tool output, which must not depend on the target's locale.
+  environment:
+    LC_ALL: C.UTF-8
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    - name: Check n8n user services
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, n8n-podman-postgres.service, n8n-podman.service]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      changed_when: false
+
+    # A changed image digest only takes effect after a restart; a lost restart must not pass validation.
+    - name: Read the images of the running n8n containers
+      ansible.builtin.command:
+        argv: [podman, inspect, --format, !unsafe '{{.ImageName}}', n8n-podman, n8n-podman-postgres]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_images
+      changed_when: false
+
+    - name: Validate n8n runs its released images
+      ansible.builtin.assert:
+        that:
+          - n8n_images.stdout_lines == [n8n_image, postgres_image]
+        fail_msg: n8n containers run images other than the release pins; restart n8n
+
+    - name: Read the networks of the n8n containers
+      ansible.builtin.command:
+        argv: [podman, inspect, --format, !unsafe '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}', n8n-podman, n8n-podman-postgres]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_networks
+      changed_when: false
+
+    - name: Validate that n8n and PostgreSQL join exactly their own networks
+      ansible.builtin.assert:
+        that:
+          - n8n_networks.stdout_lines[0].split() | sort == ['n8n-podman-edge', 'n8n-podman-internal']
+          - n8n_networks.stdout_lines[1].split() == ['n8n-podman-internal']
+        fail_msg: n8n network membership differs from the package design
+
+    - name: Check PostgreSQL readiness
+      ansible.builtin.command:
+        argv: [podman, exec, n8n-podman-postgres, pg_isready, -U, n8n, -d, n8n]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      changed_when: false
+
+    - name: Check n8n health from the Core Caddy
+      ansible.builtin.command:
+        argv: [podman, exec, vpsmith-caddy, wget, -q, -O, /dev/null, http://n8n-podman:5678/healthz]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      changed_when: false
+
+    - name: Prove PostgreSQL is not resolvable from the Core Caddy
+      ansible.builtin.command:
+        argv: [podman, exec, vpsmith-caddy, getent, hosts, postgres]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: caddy_postgres_lookup
+      changed_when: false
+      failed_when: caddy_postgres_lookup.rc == 0
+
+    - name: Inspect n8n host port publication
+      ansible.builtin.command:
+        argv: [podman, port, n8n-podman]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_ports
+      changed_when: false
+      failed_when: n8n_ports.stdout | trim != ''
+
+    - name: Check the n8n UI and an unlisted webhook path require the Core login
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --insecure, --output, /dev/null, --write-out, '%{http_code}', --request, "{{ item.method }}", --resolve, "{{ hostname }}:8443:127.0.0.1", "https://{{ hostname }}:8443{{ item.path }}"]
+      loop:
+        - {method: GET, path: /}
+        - {method: POST, path: /webhook/vpsmith-unlisted-probe}
+      register: n8n_protected
+      changed_when: false
+      failed_when: n8n_protected.stdout | trim not in ['302', '401', '403']
+
+    - name: Check a listed public webhook path skips the Core login
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --insecure, --output, /dev/null, --write-out, '%{http_code}', --request, POST, --resolve, "{{ hostname }}:8443:127.0.0.1", "https://{{ hostname }}:8443{{ public_paths | first }}"]
+      register: n8n_public
+      changed_when: false
+      failed_when: n8n_public.stdout | trim in ['000', '302', '401', '403']
+      when: public_paths | length > 0

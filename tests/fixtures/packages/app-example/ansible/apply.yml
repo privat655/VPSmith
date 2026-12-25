@@ -1,0 +1,19 @@
+- name: Apply runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+    - name: Write desired fixture value
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/desired.txt"
+        content: "{{ message }}\n"
+        mode: "0600"
+    - name: Ensure fixture is running
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/runtime.txt"
+        content: "running\n"
+        mode: "0600"

@@ -1,0 +1,21 @@
+- name: Validate runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read desired fixture value
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/desired.txt"
+      register: desired
+      changed_when: false
+    - name: Read fixture runtime state
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/runtime.txt"
+      register: runtime
+      changed_when: false
+    - name: Validate desired and runtime values
+      ansible.builtin.assert:
+        that:
+          - (desired.content | b64decode) == message + '\n'
+          - (runtime.content | b64decode) == 'running\n'
+        fail_msg: U06 fixture is not in the expected applied and running state
+      changed_when: false

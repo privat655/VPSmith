@@ -1,0 +1,89 @@
+---
+- name: Remove n8n runtime integration
+  hosts: all
+  gather_facts: false
+  become: true
+  vars_files:
+    - vars.yml
+  vars:
+    installed_containers: "{{ n8n_quadlets.files | map(attribute='path') | select('search', '\\.container$') | map('basename') | list }}"
+    installed_networks: "{{ n8n_quadlets.files | map(attribute='path') | select('search', '\\.network$') | map('basename') | list }}"
+  tasks:
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    # The unit files are the durable record of what an earlier, possibly interrupted, apply installed.
+    - name: Find the installed n8n Quadlet units
+      ansible.builtin.find:
+        paths: "{{ quadlet_dir }}"
+        patterns: ["n8n-podman*.container", "n8n-podman*.network"]
+      register: n8n_quadlets
+
+    # daemon_reload first: after an interrupted apply a file may exist before its unit was generated.
+    - name: Stop the installed n8n containers
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ item | regex_replace('\\.container$', '.service') }}"
+        state: stopped
+        daemon_reload: true
+      loop: "{{ installed_containers }}"
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Remove the n8n site and Caddy network attachment from the Core
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: ["{{ core_site }}", "{{ caddy_dropin }}"]
+      register: core_files
+
+    - name: Restart the Core Caddy without n8n
+      ansible.builtin.systemd_service:
+        scope: user
+        name: caddy.service
+        state: restarted
+        daemon_reload: true
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      when: core_files is changed
+
+    # NetworkDeleteOnStop removes each network once Caddy no longer uses it.
+    - name: Stop the installed n8n networks
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ item | regex_replace('\\.network$', '-network.service') }}"
+        state: stopped
+      loop: "{{ installed_networks }}"
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Remove the n8n units
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ n8n_quadlets.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: removed_units
+
+    - name: Remove the n8n configuration and module backup
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ secret_dir }}/n8n-podman.env"
+        - "{{ secret_dir }}/n8n-podman-postgres.env"
+        - "{{ secret_dir }}/n8n-podman-postgres.password"
+        - "{{ secret_dir }}/n8n-podman.db-password"
+        - "{{ secret_dir }}/n8n-podman.encryption-key"
+        - "{{ app_root }}/module-backup.tar.zst"
+
+    - name: Regenerate user units after the n8n removal
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      when: removed_units is changed

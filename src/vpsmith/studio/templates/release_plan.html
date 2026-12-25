@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_macros.html" import diff_review with context %}
+{% block title %}Version freigeben{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endblock %}
+{% block content %}
+  <h1>{{ package.id }} freigeben <small>{{ previous_version or 'Erstfreigabe' }} → {{ release_version }}</small></h1>
+  <p>Studio erzeugt die unveränderliche Freigabe <code>{{ release_version }}</code>. Nur dieser geprüfte Git-Stand lässt sich danach anwenden.</p>
+  {% if version_bump %}
+    <section class="notice"><strong>Studio ändert <code>module.yaml</code>:</strong> <code>version: {{ package.version }}</code> → <code>version: {{ release_version }}</code></section>
+  {% endif %}
+  {% if unstopped %}
+    <section class="notice"><strong>Persistente Daten ohne <code>ansible/stop.yml</code> und <code>ansible/start.yml</code>:</strong> Sicherheitspunkte und Restores laufen dann bei laufenden Diensten. Daten, die gerade geschrieben werden, können inkonsistent gesichert werden.</section>
+  {% endif %}
+  <form method="post" action="/project/release/confirm" id="release-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="plan_token" value="{{ plan_token }}">
+    <input type="hidden" name="confirmed" value="yes">
+  </form>
+  {% call diff_review(diff, 'Keine Inhaltsänderung seit der letzten Freigabe.') %}
+    <button class="primary" form="release-form">Version {{ release_version }} freigeben</button> <a href="/packages/{{ package.id }}">Abbrechen</a>
+  {% endcall %}
+  <p class="inline"><button class="primary" form="release-form">Version {{ release_version }} freigeben</button> <a href="/packages/{{ package.id }}">Abbrechen</a></p>
+{% endblock %}
+{% block scripts %}<script src="/static/vendor/diff2html.min.js"></script>{% endblock %}

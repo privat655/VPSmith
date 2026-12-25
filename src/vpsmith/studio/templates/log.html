@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Ausgabeprotokoll{% endblock %}
+{% block content %}
+  <h1>Ausgabeprotokoll <small>{{ operation_id[:12] }}</small></h1>
+  <p class="inline"><a class="button secondary" href="/logs/{{ operation_id }}?download=1">Vollständig herunterladen</a> <a href="/history">Aktivitäten</a></p>
+  <pre class="terminal" tabindex="0">{{ content }}</pre>
+{% endblock %}

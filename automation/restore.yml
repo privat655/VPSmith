@@ -1,0 +1,42 @@
+---
+- name: Restore declared VPSmith persistent paths
+  hosts: managed
+  gather_facts: false
+  become: true
+  # Archives can be large: keep them on disk, never in a size-limited tmpfs /tmp.
+  environment:
+    TMPDIR: /var/tmp
+  tasks:
+    # The archive holds persistent data; it is uploaded into a private 0700 directory.
+    - name: Create private remote restore directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: vpsmith-restore-
+      register: vpsmith_restore_dir
+
+    - name: Replace declared persistent storage
+      block:
+        - name: Upload validated storage archive
+          ansible.builtin.copy:
+            src: "{{ vpsmith_archive_local }}"
+            dest: "{{ vpsmith_restore_dir.path }}/archive.tar.zst"
+            mode: "0600"
+
+        - name: Remove existing declared persistent paths
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: "{{ vpsmith_persistent_paths }}"
+
+        # tar gets the declared paths of the archive: it extracts no member outside them, whatever the archive holds.
+        - name: Extract replacement persistent storage
+          when: vpsmith_archive_paths | length > 0
+          ansible.builtin.command:
+            argv: "{{ ['tar', '--zstd', '-C', '/', '-xf', vpsmith_restore_dir.path + '/archive.tar.zst'] + (vpsmith_archive_paths | map('regex_replace', '^/', '') | list) }}"
+          changed_when: true
+      always:
+        - name: Remove private remote restore directory
+          ansible.builtin.file:
+            path: "{{ vpsmith_restore_dir.path }}"
+            state: absent
+          changed_when: false

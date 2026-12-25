@@ -1,0 +1,9 @@
+- name: Restart runtime-neutral U06 fixture
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Return fixture to running state
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/runtime.txt"
+        content: "running\n"
+        mode: "0600"

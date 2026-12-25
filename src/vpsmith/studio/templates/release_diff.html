@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "_macros.html" import diff_review with context %}
+{% block title %}Freigabe-Vergleich{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endblock %}
+{% block content %}
+  <h1>{{ package_id }}: {{ old_version or 'leer' }} → {{ new_version }}</h1>
+  {% call diff_review(diff, 'Keine Inhaltsänderung zwischen den Freigaben.') %}
+    <a class="button secondary small" href="/packages/{{ package_id }}">Zurück zum Package</a>
+  {% endcall %}
+{% endblock %}
+{% block scripts %}<script src="/static/vendor/diff2html.min.js"></script>{% endblock %}

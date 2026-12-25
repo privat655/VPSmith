@@ -1,0 +1,61 @@
+---
+- name: Fetch declared VPSmith module backup artifacts
+  hosts: managed
+  gather_facts: false
+  become: true
+  # Archives can be large: keep them on disk, never in a size-limited tmpfs /tmp.
+  environment:
+    TMPDIR: /var/tmp
+  tasks:
+    - name: Identify the SSH login owner for archive transfer
+      ansible.builtin.command: id -u
+      become: false
+      changed_when: false
+      register: vpsmith_archive_owner
+
+    - name: Create private remote archive directory
+      become: false
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: vpsmith-module-backup-
+      register: vpsmith_archive
+
+    - name: Archive and fetch declared module artifacts
+      block:
+        - name: Verify declared module artifacts exist
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ vpsmith_artifact_paths }}"
+          register: vpsmith_artifacts
+
+        - name: Reject missing module artifacts
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+            fail_msg: "The app export did not create {{ item.item }}"
+          loop: "{{ vpsmith_artifacts.results }}"
+
+        - name: Archive declared module artifacts
+          ansible.builtin.command:
+            argv: "{{ ['tar', '--zstd', '-C', '/', '-cf', vpsmith_archive.path + '/archive.tar.zst'] + (vpsmith_artifact_paths | map('regex_replace', '^/', '') | list) }}"
+          changed_when: true
+
+        - name: Allow only the SSH login owner to read the archive
+          ansible.builtin.file:
+            path: "{{ vpsmith_archive.path }}/archive.tar.zst"
+            owner: "{{ vpsmith_archive_owner.stdout }}"
+            mode: "0600"
+
+        # Fetch with become uses slurp, buffering the entire archive.
+        - name: Fetch module artifact archive
+          become: false
+          ansible.builtin.fetch:
+            src: "{{ vpsmith_archive.path }}/archive.tar.zst"
+            dest: "{{ vpsmith_archive_local }}"
+            flat: true
+      always:
+        - name: Remove temporary remote module archive
+          ansible.builtin.file:
+            path: "{{ vpsmith_archive.path }}"
+            state: absent
+          changed_when: false

@@ -1,0 +1,60 @@
+schema: 1
+id: core-ubuntu26-podman
+kind: core
+version: "1.0.0"
+display_name: "Ubuntu 26.04 + Podman"
+platform:
+  os: ubuntu
+  release: "26.04"
+  arch: amd64
+inputs:
+  - id: base_domain
+    type: string
+    required: true
+    label: Base domain
+    help: DNS domain used for the Authelia portal and protected applications.
+  - id: swap
+    type: string
+    required: false
+    default: auto
+    label: Swap
+    help: "Use none, auto, preserve, or a positive integer GiB size."
+  - id: tls_mode
+    type: choice
+    required: false
+    default: public
+    choices: [public, internal]
+    label: TLS mode
+    help: Public ACME certificates or Caddy internal TLS for isolated test hosts.
+  - id: authelia_admin_user
+    type: string
+    required: false
+    default: admin
+    label: Authelia admin user
+    help: Initial Authelia administrator username.
+  - id: authelia_admin_email
+    type: string
+    required: true
+    label: Authelia admin email
+    help: Email address for the initial Authelia administrator.
+secrets:
+  - id: authelia_admin_password
+    source: user
+    label: Authelia admin password
+    help: Password for the initial Authelia administrator. It is hashed on the target.
+  - id: authelia_session_secret
+    source: generated
+    label: Authelia session secret
+    help: Random secret used to protect Authelia sessions.
+  - id: authelia_storage_encryption_key
+    source: generated
+    label: Authelia storage encryption key
+    help: Random key used to encrypt sensitive Authelia storage values.
+  - id: authelia_jwt_secret
+    source: generated
+    label: Authelia reset JWT secret
+    help: Random secret used for Authelia reset-password JWTs.
+# Only runtime data; Caddyfile, caddy/config and app sites under caddy/sites are re-rendered configuration.
+persistent_paths:
+  - /srv/vpsmith/core-ubuntu26-podman/authelia
+  - /srv/vpsmith/core-ubuntu26-podman/caddy/data

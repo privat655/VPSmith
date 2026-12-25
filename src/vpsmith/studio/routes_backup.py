@@ -1,0 +1,343 @@
+import hashlib
+import os
+import tempfile
+from datetime import date
+from pathlib import Path
+
+from flask import Blueprint, Response, abort, current_app, redirect, render_template, request, send_file
+
+from vpsmith.platform import workflows
+from vpsmith.platform.backup import RETENTION, BackupError, SnapshotUnhealthy
+from vpsmith.platform.containers import ContainerError
+from vpsmith.platform.gitsync import GitRepo, GitSyncError, diff_refs
+from vpsmith.platform.history import read_history
+from vpsmith.platform.manifest import PackageError
+from vpsmith.platform.overview import rebuild
+from vpsmith.platform.workflows import Outcome
+
+from .common import (
+    FormError,
+    containers,
+    input_changes,
+    persist_project,
+    project_start,
+    start_stream,
+    workspace,
+)
+from .package_plans import executable_release
+from .plans import plan_context, read_plan, sign_plan
+
+bp = Blueprint("backup", __name__)
+
+
+def _installed_release(package_id: str):
+    try:
+        package = workspace().installed_release(package_id)
+    except (PackageError, GitSyncError) as exc:
+        abort(404, f"Freigabe nicht verfügbar: {exc}")
+    if package is None:
+        abort(404, "installed package release not found")
+    return package
+
+
+def _module_groups():
+    ws = workspace()
+    groups = ws.backups(with_target=False).module_backups()
+    contents = {}
+    for package_id in groups:
+        ref = ws.installed_ref(package_id)
+        try:
+            package = ref and ws.observe(ref.id, ref.version, ref.release_tag)
+        except (PackageError, GitSyncError):
+            package = None
+        contents[package_id] = package.backup_artifact_paths if package else ()
+    return [(package_id, artifacts, contents[package_id]) for package_id, artifacts in groups.items()]
+
+
+@bp.get("/project-backups")
+def backup_page():
+    ws, store = workspace(), containers()
+    return render_template(
+        "backups.html",
+        refs=ws.installed,
+        installed_ids={ref.id for ref in ws.installed},
+        snapshots=ws.backups(with_target=False).snapshots(),
+        module_groups=_module_groups(),
+        project_name=store.current.name,
+        local_source=not ws.remote,
+        last_export=ws.last_b2_export,
+        retention=RETENTION,
+        projects_dir=store.projects_dir,
+        backups_dir=store.current.backups,
+    )
+
+
+@bp.post("/project-backups/export")
+def export_project_backup():
+    store, ws = containers(), workspace()
+    previous = ws.last_b2_export
+    # Recorded before packing, so the exported container already carries its own export time.
+    ws.record_b2_export()
+    try:
+        exported = store.export_config_backup()
+    except Exception:
+        # A blocked export must not silence the project-file reminder.
+        ws.restore_b2_export(previous)
+        raise
+    opened, delivered = store.current, []
+
+    def transfer():
+        yield from iter(lambda: exported.read(1024 * 1024), b"")
+        delivered.append(True)
+
+    def finished():
+        # Only a download handed out completely counts: an aborted one keeps the project-file reminder.
+        exported.close()
+        if not delivered:
+            with store.request_lock():
+                if store.current == opened:
+                    ws.restore_b2_export(previous)
+
+    response = Response(
+        transfer(),
+        mimetype="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename={opened.name}-{date.today().isoformat()}.vpsmith.age",
+            "Content-Length": str(os.fstat(exported.fileno()).st_size),
+        },
+    )
+    response.call_on_close(finished)
+    return response
+
+
+@bp.post("/project-backups/import")
+def import_project_backup():
+    store = containers()
+    if store.current is not None:
+        abort(409, "Schließe zuerst das geöffnete Projekt.")
+    upload = request.files.get("artifact")
+    if upload is None or not upload.filename:
+        raise FormError("Wähle eine Projektdatei.", "import", "artifact")
+    password = request.form.get("password", "")
+    data_dir = Path(current_app.config["VPSMITH_DATA_DIR"])
+    with tempfile.TemporaryDirectory(prefix="vpsmith-b2-upload-", dir=data_dir) as temporary:
+        artifact = Path(temporary) / "project.vpsmith.age"
+        upload.save(artifact)
+        try:
+            name = store.import_config_backup(artifact, password, replace=request.form.get("replace") == "yes")
+        except ContainerError as exc:
+            message, field = str(exc), "password" if "Passwort" in str(exc) else "artifact"
+            if "existiert bereits" in message:
+                message += " Wähle „Vorhandenes Projekt ersetzen“; die bisherige Projektdatei kommt nach replaced/."
+                field = "replace"
+            raise FormError(message, "import", field) from None
+    # The imported copy opens with the same password: one step from the chosen file to working on it.
+    try:
+        opened = store.open(name, password)
+    except ContainerError as exc:
+        raise FormError(f"Die Projektdatei ist importiert, ließ sich aber nicht öffnen: {exc}", "import") from None
+    return project_start(opened)
+
+
+@bp.post("/internal-snapshots")
+def create_all_snapshots():
+    ws = workspace()
+    ws.require_target()
+    return start_stream("Alle sichern", lambda emit: workflows.snapshot_all(ws, emit), operation="snapshot-all")
+
+
+@bp.post("/internal-snapshots/<package_id>")
+def create_internal_snapshot(package_id: str):
+    ws, package = workspace(), _installed_release(package_id)
+    ws.require_target()
+    workflows.check_snapshot(ws, package.id)
+
+    def task(emit):
+        try:
+            ws.backups(emit).create(package)
+        except SnapshotUnhealthy as exc:
+            emit(f"vpsmith: {exc}\n")
+            return Outcome("failed", package_id=package.id, error=str(exc), partial=True, snapshot=True)
+        return Outcome("success", package_id=package.id, snapshot=True)
+
+    return start_stream(f"Sicherheitspunkt {package.id}", task, operation="snapshot", package=package)
+
+
+@bp.post("/project-backups/delete-snapshot")
+def delete_snapshot():
+    artifact = _snapshot(request.form.get("snapshot", ""))
+    if request.form.get("confirmed") != "yes":
+        abort(400, "Bestätige das Löschen des Sicherheitspunkts.")
+    workspace().backups(with_target=False).delete_snapshot(artifact.name)
+    persist_project()
+    return redirect("/project-backups?done=snapshot-deleted")
+
+
+@bp.post("/project-backups/delete-export")
+def delete_module_backup():
+    if request.form.get("confirmed") != "yes":
+        abort(400, "Bestätige das Löschen des App-Exports.")
+    try:
+        workspace().backups(with_target=False).delete_module_backup(
+            request.form.get("package_id", ""), request.form.get("name", "")
+        )
+    except BackupError:
+        abort(404, "App-Export nicht gefunden.")
+    return redirect("/project-backups?done=export-deleted")
+
+
+def _snapshot(name: str) -> Path:
+    if not name or Path(name).name != name:
+        abort(400, "invalid internal snapshot selection")
+    try:
+        return workspace().backups(with_target=False).snapshot(name)
+    except BackupError:
+        abort(404, "internal snapshot not found")
+
+
+@bp.post("/internal-snapshots/restore/plan")
+def internal_restore_plan():
+    ws = workspace()
+    artifact = _snapshot(request.form.get("snapshot", ""))
+    backups = ws.backups(with_target=False)
+    planned, blocked = None, None
+    try:
+        planned = backups.plan_restore(artifact)
+        info = planned.info
+    except (BackupError, PackageError, GitSyncError) as exc:
+        info, blocked = backups.snapshot_info(artifact), str(exc)
+    # The restore saves the data it replaces first, except on a rebuilt target that lacks this package's data.
+    rebuilding = _rebuilding(backups, info.package_id)
+    save_current = bool(planned and planned.current.persistent_paths) and not rebuilding
+    plan_token = planned and sign_plan(
+        {
+            "operation": "restore",
+            "package_id": info.package_id,
+            "snapshot": artifact.name,
+            "version": info.package_version,
+            "release_tag": info.release_tag,
+            "scope": planned.scope,
+            "save_current": save_current,
+            "context": plan_context(planned.package, planned.current),
+            "sha256": _sha256(artifact),
+        }
+    )
+    installed = ws.installed_ref(info.package_id)
+    other_release = bool(planned) and planned.package.release_tag != planned.current.release_tag
+    changes = []
+    if planned:
+        # What else the restore sets besides the data: the snapshot's inputs, and its release's code if it differs.
+        changes = input_changes(planned.package, installed.input_values, planned.inputs)
+    diff = _release_diff(planned) if other_release else None
+    return render_template(
+        "restore_plan.html",
+        info=info,
+        blocked=blocked,
+        installed=installed,
+        affected_paths=planned.replace_paths if planned else info.persistent_paths,
+        save_current=save_current,
+        rebuilding=rebuilding,
+        input_changes=changes,
+        diff=diff,
+        other_release=other_release,
+        plan_token=plan_token,
+    )
+
+
+def _rebuilding(backups, package_id: str) -> bool:
+    """True if the target is new and the rebuild must restore the data of the package (`rebuild`)."""
+    ws = workspace()
+    restore = rebuild(ws.state, read_history(ws.path), backups.snapshots()).restore
+    return package_id in {entry.info.package_id for entry in restore}
+
+
+def _release_diff(planned):
+    """The diff of the package code from the installed release to the release of the safety point, or None."""
+    ws = workspace()
+    try:
+        git_repo = GitRepo(ws.repo, ws.token)
+        return diff_refs(git_repo, planned.current.release_tag, planned.package.release_tag, planned.info.package_id)
+    except GitSyncError:
+        return None
+
+
+@bp.post("/internal-snapshots/restore/confirm")
+def internal_restore_confirm():
+    payload = read_plan(request.form.get("plan_token", ""), {"restore"})
+    if request.form.get("confirmed") != "yes":
+        abort(400, "internal restore confirmation is required")
+    ws = workspace()
+    artifact = _snapshot(payload.get("snapshot", ""))
+    if _sha256(artifact) != payload.get("sha256"):
+        abort(409, "internal snapshot changed since the restore plan")
+    package = ws.known_release(payload["package_id"], payload["version"], payload["release_tag"])
+    if plan_context(package, _installed_release(package.id)) != payload.get("context"):
+        abort(409, "project state or package secrets changed since the restore plan")
+    ws.require_target()
+    save_current = payload.get("save_current") is True
+
+    def task(emit):
+        backups = ws.backups(emit)
+        backups.restore(
+            artifact, expected_package_id=package.id, expected_scope=payload["scope"], save_current=save_current
+        )
+        backups.mark_restored(artifact)
+        return Outcome("success", package_id=package.id, snapshot=save_current)
+
+    return start_stream(f"Sicherheitspunkt für {package.id} zurückspielen", task, operation="restore", package=package)
+
+
+@bp.post("/module-backups/<package_id>")
+def create_module_backup(package_id: str):
+    ws, package = workspace(), _installed_release(package_id)
+    ws.require_target()
+
+    def task(emit):
+        artifact = ws.backups(emit).create_module_backup(package)
+        emit(f"App-Export gespeichert: {artifact.name}\n")
+        return Outcome("success", package_id=package.id, artifact=artifact.name)
+
+    return start_stream(f"App-Export {package.id}", task, operation="backup", package=package)
+
+
+@bp.post("/secrets/export/<package_id>")
+def export_package_secrets(package_id: str):
+    """Recover the secrets of a package from the target. Only a confirmed `replace` changes a stored secret."""
+    replace = request.form.get("replace") == "yes"
+    if replace and request.form.get("confirmed") != "yes":
+        abort(400, "Bestätige, dass die Werte vom Server die gespeicherten Secrets ersetzen.")
+    ws, package = workspace(), executable_release(package_id, request.form.get("version") or None)
+    ws.require_target()
+
+    def task(emit):
+        result = ws.backups(emit).export_secrets(package, replace=replace)
+        emit("Zurückgeholt: " + (", ".join(result.recovered) or "keine") + "\n")
+        emit("Neu zu setzen: " + (", ".join(result.unavailable) or "keine") + "\n")
+        emit("Abweichend, gespeicherter Wert bleibt: " + (", ".join(result.kept) or "keine") + "\n")
+        return Outcome(
+            "success",
+            package_id=package.id,
+            recovered=result.recovered,
+            unavailable=result.unavailable,
+            kept=result.kept,
+        )
+
+    return start_stream(f"Secrets rückholen: {package.id}", task, operation="export-secrets", package=package)
+
+
+@bp.get("/module-backups/<package_id>/<name>")
+def download_module_backup(package_id: str, name: str):
+    """App exports are encrypted at rest; the download is the package's plaintext archive."""
+    try:
+        archive = workspace().backups(with_target=False).open_module_backup(package_id, name)
+    except BackupError:
+        abort(404)
+    return send_file(archive, as_attachment=True, download_name=name.removesuffix(".age"), mimetype="application/zstd")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

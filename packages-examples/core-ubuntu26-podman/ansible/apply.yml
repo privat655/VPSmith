@@ -1,0 +1,745 @@
+---
+- name: Apply VPSmith Ubuntu 26.04 Podman core
+  hosts: all
+  gather_facts: true
+  become: true
+  vars_files:
+    - vars.yml
+
+  pre_tasks:
+    - name: Require Ubuntu 26.04 amd64 before mutation
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['distribution_version'] is version('26.04', '>=')
+          - ansible_facts['distribution_version'] is version('26.10', '<')
+          - ansible_facts['architecture'] in ['x86_64', 'amd64']
+        fail_msg: core-ubuntu26-podman requires Ubuntu 26.04 amd64
+
+    - name: Validate core inputs before mutation
+      ansible.builtin.assert:
+        that:
+          - base_domain is string
+          - base_domain is match('^(?=.{4,253}\\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}\\Z')
+          - core_swap in ['none', 'auto', 'preserve'] or core_swap is match('^[1-9][0-9]*\\Z')
+          - not (core_swap is match('^[1-9][0-9]*\\Z')) or (core_swap | int) <= 64
+          - core_tls_mode in ['public', 'internal']
+          - core_admin_user is match('^[a-z_][a-z0-9_-]{0,31}\\Z')
+          - authelia_admin_email is match('^[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+\\Z')
+        fail_msg: invalid core input
+
+    - name: Build the package-local secret namespace
+      ansible.builtin.set_fact:
+        vpsmith_secrets:
+          authelia_admin_password: "{{ authelia_admin_password }}"
+          authelia_session_secret: "{{ authelia_session_secret }}"
+          authelia_storage_encryption_key: "{{ authelia_storage_encryption_key }}"
+          authelia_jwt_secret: "{{ authelia_jwt_secret }}"
+      no_log: true
+      diff: false
+
+    - name: Validate Authelia secret shape
+      ansible.builtin.assert:
+        that:
+          - vpsmith_secrets.authelia_admin_password | length >= 12
+          - vpsmith_secrets.authelia_session_secret | length >= 32
+          - vpsmith_secrets.authelia_storage_encryption_key | length >= 32
+          - vpsmith_secrets.authelia_jwt_secret | length >= 32
+        fail_msg: invalid Authelia secret material
+      no_log: true
+      diff: false
+
+  tasks:
+    - name: Install host and rootless runtime dependencies
+      ansible.builtin.apt:
+        name:
+          - acl
+          - ca-certificates
+          - curl
+          - dbus-user-session
+          - fuse-overlayfs
+          - passt
+          - podman
+          - slirp4netns
+          - uidmap
+          - ufw
+          - unattended-upgrades
+          - util-linux
+          # Safety points compress with zstd on the target (automation/backup.yml).
+          - zstd
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enforce SSH defense in depth
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-vpsmith.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+      register: ssh_baseline
+
+    - name: Validate SSH configuration syntax before reload
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+      when: ssh_baseline is changed
+
+    - name: Reload SSH after validated configuration change
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+      when: ssh_baseline is changed
+
+    - name: Keep unattended upgrades from rebooting automatically
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52vpsmith-no-auto-reboot
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          Unattended-Upgrade::Automatic-Reboot "false";
+
+    # ansible_port is the SSH port VPSmith itself connects to; enabling UFW must never close it.
+    - name: Allow the managed SSH port through UFW before enabling it
+      community.general.ufw:
+        rule: allow
+        port: "{{ ansible_port | default(22) | string }}"
+        proto: tcp
+
+    - name: Allow outgoing traffic by default before enabling UFW
+      community.general.ufw:
+        policy: allow
+        direction: outgoing
+
+    - name: Deny incoming traffic by default before enabling UFW
+      community.general.ufw:
+        policy: deny
+        direction: incoming
+
+    - name: Enable UFW after safe policies and SSH access are present
+      community.general.ufw:
+        state: enabled
+
+    - name: Configure swap
+      block:
+        - name: Discover active swap devices
+          ansible.builtin.command:
+            argv: [swapon, --show=NAME, --noheadings]
+          register: active_swap
+          changed_when: false
+
+        - name: Detect VPSmith swap file
+          ansible.builtin.stat:
+            path: /swapfile
+          register: swap_file
+
+        - name: Refuse unmanaged swap changes
+          ansible.builtin.assert:
+            that:
+              - core_swap == 'preserve' or (active_swap.stdout_lines | difference(['/swapfile']) | length == 0)
+            fail_msg: unmanaged swap exists; choose preserve or remove it explicitly before changing swap
+
+        - name: Disable VPSmith swap when none is selected
+          ansible.builtin.command:
+            argv: [swapoff, /swapfile]
+          when: core_swap == 'none' and '/swapfile' in active_swap.stdout_lines
+
+        - name: Remove VPSmith swap file when none is selected
+          ansible.builtin.file:
+            path: /swapfile
+            state: absent
+          when: core_swap == 'none'
+
+        - name: Remove VPSmith swap fstab entry when none is selected
+          ansible.builtin.lineinfile:
+            path: /etc/fstab
+            regexp: '^/swapfile\s'
+            state: absent
+          when: core_swap == 'none'
+
+        - name: Calculate requested swap GiB
+          ansible.builtin.set_fact:
+            requested_swap_gib: "{{ 2 if core_swap == 'auto' and ansible_facts['memtotal_mb'] < 4096 else 1 if core_swap == 'auto' else core_swap | int }}"
+          when: core_swap not in ['none', 'preserve']
+
+        - name: Allocate VPSmith swap file
+          ansible.builtin.command:
+            argv: [fallocate, -l, "{{ requested_swap_gib }}G", /swapfile]
+          when:
+            - core_swap not in ['none', 'preserve']
+            - not swap_file.stat.exists
+          register: swap_allocated
+
+        - name: Secure VPSmith swap file
+          ansible.builtin.file:
+            path: /swapfile
+            owner: root
+            group: root
+            mode: '0600'
+          when: core_swap not in ['none', 'preserve']
+
+        - name: Format VPSmith swap file
+          ansible.builtin.command:
+            argv: [mkswap, /swapfile]
+          when:
+            - core_swap not in ['none', 'preserve']
+            - swap_allocated is changed
+
+        - name: Enable VPSmith swap file
+          ansible.builtin.command:
+            argv: [swapon, /swapfile]
+          when:
+            - core_swap not in ['none', 'preserve']
+            - "'/swapfile' not in active_swap.stdout_lines"
+
+        - name: Persist VPSmith swap file
+          ansible.builtin.lineinfile:
+            path: /etc/fstab
+            regexp: '^/swapfile\s'
+            line: '/swapfile none swap sw 0 0'
+          when: core_swap not in ['none', 'preserve']
+
+    - name: Check whether the runtime user exists already
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+        fail_key: false
+      register: runtime_user_before
+
+    # Rootless containers run under their own account, so a container escape gains no sudo rights.
+    - name: Create the unprivileged container runtime user
+      ansible.builtin.user:
+        name: "{{ runtime_user }}"
+        shell: /usr/sbin/nologin
+        create_home: true
+
+    # Safety points keep the numeric owners of container files (with UserNS=nomap, container UID n is
+    # host UID start + n); a fixed range lets them return on a rebuilt server. Only a new account gets it.
+    - name: Read the runtime user's subordinate ID ranges
+      ansible.builtin.command:
+        argv: [awk, "-F:", -v, "user={{ runtime_user }}", '$1 == user {print FILENAME ":" $2 ":" $3}', /etc/subuid, /etc/subgid]
+      register: runtime_subids
+      changed_when: false
+
+    - name: Give a new runtime user the fixed subordinate ID range
+      when: runtime_subids.stdout_lines != runtime_subid_lines
+      block:
+        - name: Refuse to move the container owners of an existing runtime user
+          ansible.builtin.assert:
+            that:
+              - runtime_user_before.ansible_facts.getent_passwd[runtime_user] is none
+            fail_msg: >-
+              {{ runtime_user }} has the subordinate IDs {{ runtime_subids.stdout_lines | join(', ') }} instead of
+              {{ runtime_subid_start }}:{{ runtime_subid_count }}. Changing them would orphan the owners of all container
+              data: set runtime_subid_start in ansible/vars.yml to the existing start, or rebuild the server.
+
+        - name: Find other accounts in the fixed range
+          ansible.builtin.command:
+            argv:
+              - awk
+              - "-F:"
+              - -v
+              - "user={{ runtime_user }}"
+              - -v
+              - "start={{ runtime_subid_start }}"
+              - -v
+              - "end={{ runtime_subid_start + runtime_subid_count }}"
+              - '$1 != user && $2 < end && $2 + $3 > start {print FILENAME ": " $1}'
+              - /etc/subuid
+              - /etc/subgid
+          register: runtime_subid_conflicts
+          changed_when: false
+
+        - name: Refuse a fixed range another account uses
+          ansible.builtin.assert:
+            that:
+              - runtime_subid_conflicts.stdout_lines | length == 0
+            fail_msg: >-
+              The fixed subordinate IDs {{ runtime_subid_start }}:{{ runtime_subid_count }} overlap
+              {{ runtime_subid_conflicts.stdout_lines | join(', ') }}; choose another runtime_subid_start in ansible/vars.yml.
+
+        - name: Remove the automatically assigned range
+          ansible.builtin.lineinfile:
+            path: "{{ item }}"
+            regexp: "^{{ runtime_user }}:"
+            state: absent
+          loop: [/etc/subuid, /etc/subgid]
+
+        - name: Assign the fixed range
+          ansible.builtin.lineinfile:
+            path: "{{ item }}"
+            line: "{{ runtime_user }}:{{ runtime_subid_start }}:{{ runtime_subid_count }}"
+          loop: [/etc/subuid, /etc/subgid]
+
+    - name: Enable lingering for the rootless runtime user
+      ansible.builtin.command:
+        argv: [loginctl, enable-linger, "{{ runtime_user }}"]
+      args:
+        creates: "/var/lib/systemd/linger/{{ runtime_user }}"
+
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    # The user manager starts with lingering; rootless tasks need its bus.
+    - name: Wait for the runtime user's systemd manager
+      ansible.builtin.wait_for:
+        path: "/run/user/{{ runtime_uid }}/bus"
+        timeout: 60
+
+    - name: Read first subordinate uid for nomap
+      ansible.builtin.command:
+        argv:
+          - awk
+          - "-F:"
+          - -v
+          - "runtime_user={{ runtime_user }}"
+          - '$1 == runtime_user {print $2; exit}'
+          - /etc/subuid
+      register: nomap_uid
+      changed_when: false
+
+    - name: Read first subordinate gid for nomap
+      ansible.builtin.command:
+        argv:
+          - awk
+          - "-F:"
+          - -v
+          - "runtime_user={{ runtime_user }}"
+          - '$1 == runtime_user {print $2; exit}'
+          - /etc/subgid
+      register: nomap_gid
+      changed_when: false
+
+    - name: Validate subordinate mappings for nomap
+      ansible.builtin.assert:
+        that:
+          - nomap_uid.stdout | trim is match('^[0-9]+\\Z')
+          - nomap_gid.stdout | trim is match('^[0-9]+\\Z')
+        fail_msg: rootless nomap requires subordinate uid and gid mappings
+
+    - name: Keep privileged ports reserved for root
+      ansible.builtin.command: cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+      register: unprivileged_port_start
+      changed_when: false
+
+    - name: Validate privileged port boundary
+      ansible.builtin.assert:
+        that:
+          - unprivileged_port_start.stdout.strip() == '1024'
+        fail_msg: rootless low-port boundary must remain at 1024
+
+    - name: Create root-owned core directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ core_root }}", mode: '0755'}
+        - {path: "{{ core_root }}/authelia", mode: '0755'}
+        - {path: "{{ core_root }}/caddy", mode: '0755'}
+        - {path: "{{ core_root }}/caddy/sites", mode: '0755'}
+
+    - name: Create nomap-owned runtime directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ nomap_uid.stdout | trim }}"
+        group: "{{ nomap_gid.stdout | trim }}"
+        mode: '0700'
+      loop:
+        - "{{ core_root }}/authelia/config"
+        - "{{ core_root }}/authelia/data"
+        - "{{ core_root }}/authelia/secrets"
+        - "{{ core_root }}/caddy/data"
+        - "{{ core_root }}/caddy/config"
+
+    # caddy.container.d is the interface where Apps attach Caddy to their edge networks.
+    - name: Create rootless Quadlet directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0755'
+      loop:
+        - "{{ quadlet_dir }}"
+        - "{{ quadlet_dir }}/caddy.container.d"
+
+    - name: Check for the stored Authelia admin password digest
+      ansible.builtin.stat:
+        path: "{{ core_root }}/authelia/secrets/ADMIN_PASSWORD_DIGEST"
+      register: authelia_password_digest_file
+
+    - name: Read the stored Authelia admin password digest
+      ansible.builtin.slurp:
+        src: "{{ core_root }}/authelia/secrets/ADMIN_PASSWORD_DIGEST"
+      register: stored_authelia_password_digest
+      when: authelia_password_digest_file.stat.exists
+      no_log: true
+      diff: false
+
+    - name: Select the stored Authelia admin password digest
+      ansible.builtin.set_fact:
+        authelia_admin_password_digest: "{{ stored_authelia_password_digest.content | b64decode | trim }}"
+      when: authelia_password_digest_file.stat.exists
+      no_log: true
+      diff: false
+
+    - name: Require a well-formed stored Authelia digest before using it
+      ansible.builtin.assert:
+        that:
+          - authelia_admin_password_digest is match('^\\$argon2id\\$v=19\\$m=[0-9]+,t=[0-9]+,p=[0-9]+\\$[A-Za-z0-9+/]+\\$[A-Za-z0-9+/]+\\Z')
+        fail_msg: stored Authelia admin password digest is malformed
+      when: authelia_password_digest_file.stat.exists
+      no_log: true
+      diff: false
+
+    - name: Validate the supplied password against the stored Authelia digest
+      ansible.builtin.command:
+        argv:
+          - script
+          - --quiet
+          - --return
+          - --flush
+          - --command
+          - "podman run --rm --interactive --tty {{ authelia_image }} authelia crypto hash validate -- '{{ authelia_admin_password_digest }}'"
+          - /dev/null
+        stdin: "{{ vpsmith_secrets.authelia_admin_password }}\n"
+        stdin_add_newline: false
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: authelia_password_validation
+      changed_when: false
+      failed_when: false
+      when: authelia_password_digest_file.stat.exists
+      no_log: true
+      diff: false
+
+    - name: Generate an Argon2id digest with the pinned Authelia image
+      ansible.builtin.command:
+        argv:
+          - script
+          - --quiet
+          - --return
+          - --flush
+          - --command
+          - "podman run --rm --interactive --tty {{ authelia_image }} authelia crypto hash generate argon2 --no-confirm"
+          - /dev/null
+        stdin: "{{ vpsmith_secrets.authelia_admin_password }}\n"
+        stdin_add_newline: false
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: generated_authelia_password_digest
+      when: not authelia_password_digest_file.stat.exists or 'The password matches the digest.' not in (authelia_password_validation.stdout | default(''))
+      no_log: true
+      diff: false
+
+    - name: Select the generated Authelia admin password digest
+      ansible.builtin.set_fact:
+        authelia_admin_password_digest: "{{ generated_authelia_password_digest.stdout | regex_replace('(?s).*Digest: (\\$argon2id\\$[^\\r\\n]+).*', '\\1') | trim }}"
+      when: generated_authelia_password_digest is changed
+      no_log: true
+      diff: false
+
+    - name: Require a valid Argon2id Authelia admin password digest
+      ansible.builtin.assert:
+        that:
+          - authelia_admin_password_digest is match('^\\$argon2id\\$v=19\\$m=[0-9]+,t=[0-9]+,p=[0-9]+\\$[A-Za-z0-9+/]+\\$[A-Za-z0-9+/]+\\Z')
+        fail_msg: Authelia did not generate a valid Argon2id password digest
+      no_log: true
+      diff: false
+
+    - name: Persist only the Authelia admin password digest
+      ansible.builtin.copy:
+        dest: "{{ core_root }}/authelia/secrets/ADMIN_PASSWORD_DIGEST"
+        content: "{{ authelia_admin_password_digest }}\n"
+        owner: "{{ nomap_uid.stdout | trim }}"
+        group: "{{ nomap_gid.stdout | trim }}"
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Write Authelia secrets
+      ansible.builtin.copy:
+        dest: "{{ core_root }}/authelia/secrets/{{ item.name }}"
+        content: "{{ item.value }}\n"
+        owner: "{{ nomap_uid.stdout | trim }}"
+        group: "{{ nomap_gid.stdout | trim }}"
+        mode: '0600'
+      loop:
+        - {name: SESSION_SECRET, value: "{{ vpsmith_secrets.authelia_session_secret }}"}
+        - {name: STORAGE_ENCRYPTION_KEY, value: "{{ vpsmith_secrets.authelia_storage_encryption_key }}"}
+        - {name: JWT_SECRET, value: "{{ vpsmith_secrets.authelia_jwt_secret }}"}
+      no_log: true
+      diff: false
+      notify: restart Authelia
+
+    - name: Render Authelia users database
+      ansible.builtin.template:
+        src: ../templates/authelia-users.yml.j2
+        dest: "{{ core_root }}/authelia/config/users.yml"
+        owner: "{{ nomap_uid.stdout | trim }}"
+        group: "{{ nomap_gid.stdout | trim }}"
+        mode: '0600'
+      no_log: true
+      diff: false
+      notify: restart Authelia
+
+    - name: Render Authelia configuration
+      ansible.builtin.template:
+        src: ../templates/authelia-configuration.yml.j2
+        dest: "{{ core_root }}/authelia/config/configuration.yml"
+        owner: "{{ nomap_uid.stdout | trim }}"
+        group: "{{ nomap_gid.stdout | trim }}"
+        mode: '0600'
+      no_log: true
+      diff: false
+      notify: restart Authelia
+
+    - name: Render Caddy configuration
+      ansible.builtin.template:
+        src: ../templates/Caddyfile.j2
+        dest: "{{ core_root }}/caddy/Caddyfile"
+        owner: root
+        group: root
+        mode: '0644'
+      notify: restart Caddy
+
+    - name: Install rootless Quadlet network
+      ansible.builtin.copy:
+        dest: "{{ quadlet_dir }}/vpsmith.network"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0644'
+        content: |
+          [Network]
+          NetworkName=vpsmith
+
+          [Install]
+          WantedBy=default.target
+      notify:
+        - restart Authelia
+        - restart Caddy
+
+    - name: Render rootless Authelia Quadlet
+      ansible.builtin.template:
+        src: ../templates/authelia.container.j2
+        dest: "{{ quadlet_dir }}/authelia.container"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0644'
+      notify: restart Authelia
+
+    - name: Render rootless Caddy Quadlet
+      ansible.builtin.template:
+        src: ../templates/caddy.container.j2
+        dest: "{{ quadlet_dir }}/caddy.container"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0644'
+      notify: restart Caddy
+
+    - name: Reload rootless systemd
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Start rootless Authelia Quadlet
+      ansible.builtin.systemd_service:
+        scope: user
+        name: authelia.service
+        state: started
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Install root-owned socket activated edge forwarding
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: '0644'
+        content: "{{ item.content }}"
+      loop:
+        - dest: /etc/systemd/system/vpsmith-edge-http.socket
+          content: |
+            [Unit]
+            Description=VPSmith public HTTP socket
+
+            [Socket]
+            ListenStream=0.0.0.0:80
+            NoDelay=true
+
+            [Install]
+            WantedBy=sockets.target
+        - dest: /etc/systemd/system/vpsmith-edge-http.service
+          content: |
+            [Unit]
+            Description=Forward VPSmith HTTP to rootless Caddy
+            Requires=vpsmith-edge-http.socket
+            After=vpsmith-edge-http.socket
+
+            [Service]
+            Type=notify
+            ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 127.0.0.1:8080
+            NoNewPrivileges=yes
+            PrivateTmp=yes
+            ProtectSystem=strict
+            ProtectHome=yes
+            DynamicUser=yes
+            RestrictAddressFamilies=AF_INET AF_UNIX
+        - dest: /etc/systemd/system/vpsmith-edge-https.socket
+          content: |
+            [Unit]
+            Description=VPSmith public HTTPS socket
+
+            [Socket]
+            ListenStream=0.0.0.0:443
+            NoDelay=true
+
+            [Install]
+            WantedBy=sockets.target
+        - dest: /etc/systemd/system/vpsmith-edge-https.service
+          content: |
+            [Unit]
+            Description=Forward VPSmith HTTPS to rootless Caddy
+            Requires=vpsmith-edge-https.socket
+            After=vpsmith-edge-https.socket
+
+            [Service]
+            Type=notify
+            ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 127.0.0.1:8443
+            NoNewPrivileges=yes
+            PrivateTmp=yes
+            ProtectSystem=strict
+            ProtectHome=yes
+            DynamicUser=yes
+            RestrictAddressFamilies=AF_INET AF_UNIX
+      register: edge_forwarding_units
+
+    - name: Reload root systemd for changed edge forwarding units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: edge_forwarding_units is changed
+
+    - name: Enable root-owned edge sockets
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - vpsmith-edge-http.socket
+        - vpsmith-edge-https.socket
+
+    - name: Allow HTTP through UFW before starting Caddy
+      community.general.ufw:
+        rule: allow
+        port: '80'
+        proto: tcp
+        comment: VPSmith edge HTTP
+      register: edge_http_rule
+
+    - name: Allow HTTPS through UFW before starting Caddy
+      community.general.ufw:
+        rule: allow
+        port: '443'
+        proto: tcp
+        comment: VPSmith edge HTTPS
+      register: edge_https_rule
+
+    - name: Apply deferred rootless service changes after the edge is reachable
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start rootless Caddy Quadlet after the ACME path is reachable
+      ansible.builtin.systemd_service:
+        scope: user
+        name: caddy.service
+        state: started
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Verify public certificate HTTPS health
+      when: core_tls_mode == 'public'
+      block:
+        - name: Wait for public HTTPS through the root socket proxy
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --fail
+              - --silent
+              - --show-error
+              - --resolve
+              - "auth.{{ base_domain }}:443:127.0.0.1"
+              - "https://auth.{{ base_domain }}/api/health"
+          register: public_edge_health
+          changed_when: false
+          retries: 20
+          delay: 3
+          until: public_edge_health.rc == 0
+      rescue:
+        - name: Remove the HTTP rule added by this failed public apply
+          community.general.ufw:
+            rule: allow
+            port: '80'
+            proto: tcp
+            comment: VPSmith edge HTTP
+            delete: true
+          when: edge_http_rule.changed | default(false)
+
+        - name: Remove the HTTPS rule added by this failed public apply
+          community.general.ufw:
+            rule: allow
+            port: '443'
+            proto: tcp
+            comment: VPSmith edge HTTPS
+            delete: true
+          when: edge_https_rule.changed | default(false)
+
+        - name: Report failed public certificate HTTPS health
+          ansible.builtin.fail:
+            msg: Public HTTPS health failed after making the ACME path reachable
+
+    - name: Wait for internal HTTPS through the root socket proxy
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --fail
+          - --silent
+          - --show-error
+          - --insecure
+          - --resolve
+          - "auth.{{ base_domain }}:443:127.0.0.1"
+          - "https://auth.{{ base_domain }}/api/health"
+      register: internal_edge_health
+      changed_when: false
+      retries: 20
+      delay: 3
+      until: internal_edge_health.rc == 0
+      when: core_tls_mode == 'internal'
+
+  handlers:
+    - name: restart Authelia
+      ansible.builtin.systemd_service:
+        scope: user
+        name: authelia.service
+        state: restarted
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: restart Caddy
+      ansible.builtin.systemd_service:
+        scope: user
+        name: caddy.service
+        state: restarted
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"

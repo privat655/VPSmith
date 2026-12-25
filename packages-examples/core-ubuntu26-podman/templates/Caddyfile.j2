@@ -1,0 +1,13 @@
+{
+    # Interface: Apps reload through this socket; a failed reload keeps the running configuration.
+    admin unix//run/caddy-admin.sock
+}
+
+https://auth.{{ base_domain }} {
+{% if core_tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+    reverse_proxy authelia:9091
+}
+
+import /etc/caddy/sites/*.caddy

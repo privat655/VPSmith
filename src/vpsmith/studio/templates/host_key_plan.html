@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Host-Key-Reset{% endblock %}
+{% block content %}
+  <p class="eyebrow">Plan</p>
+  <h1>Host-Key-Reset</h1>
+  <section>
+    <p>Studio vergisst den gespeicherten SSH-Host-Key. Beim nächsten Kontakt akzeptiert OpenSSH wieder genau einen neuen Schlüssel.</p>
+    {% if fingerprint %}<p>Bekannter Fingerabdruck: <code>{{ fingerprint }}</code></p>{% endif %}
+    <p class="notice"><strong>Vergleiche den neuen Fingerabdruck danach mit der Provider-Konsole</strong>, bevor du weiterarbeitest. Ein falscher akzeptierter Schlüssel wäre ein Man-in-the-Middle-Risiko.</p>
+    <form class="inline" method="post" action="/target/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      <input type="hidden" name="confirmed" value="yes"><button class="danger primary" type="submit">Host-Key zurücksetzen</button> <a href="/settings">Abbrechen</a></form>
+  </section>
+{% endblock %}

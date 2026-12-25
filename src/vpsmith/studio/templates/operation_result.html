@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check with context %}
+{% block title %}Ergebnis{% endblock %}
+{% block content %}
+  {% set unsupported = operation.status == 'unsupported' %}
+  {% set failed = operation.status != 'success' %}
+  {% set partial = failed and result and result.partial %}
+  {% set error = operation.error or (result.error if result else None) %}
+  <header>
+    <p class="eyebrow">Ergebnis</p>
+    <h1 class="{{ 'ok' if not failed else ('warn' if partial or unsupported else 'danger') }}">{{ 'Erfolgreich' if not failed else ('Nicht unterstützt' if unsupported else (view.partial if partial else 'Fehlgeschlagen')) }}</h1>
+    <p>{{ operation.title }}</p>
+  </header>
+  <section class="{{ 'notice danger' if failed and not partial else ('notice' if partial else '') }}">
+    {% if view.state %}<p><strong>{{ view.state }}</strong></p>{% endif %}
+    {% if error %}<p>Ursache: {{ error }}</p>{% endif %}
+    {% if view.diagnosis %}<p><strong>Diagnose:</strong> {{ view.diagnosis }}</p>{% endif %}
+    {% if result and result.warning %}<p class="warn"><strong>Hinweis:</strong> {{ result.warning }}</p>{% endif %}
+    {% if result and result.exit_code is not none %}<p><small>Exit-Code {{ result.exit_code }} · Dauer {{ operation.duration_seconds }} s</small></p>{% endif %}
+    {% if view.artifact %}<p>Neuer App-Export: <a href="/module-backups/{{ result.package_id }}/{{ view.artifact }}">{{ view.artifact }}</a> (unter <a href="/project-backups">Sicherungen</a> gelistet)</p>{% endif %}
+    {% if view.secrets %}
+      <p>Zurückgeholt: {{ view.secrets[0]|join(', ') or 'keine' }}</p>
+      <p>{% if view.secrets[1] %}<strong>Neu zu setzen:</strong> {{ view.secrets[1]|join(', ') }}{% elif not view.secrets[2] %}Alle deklarierten Secrets sind zurückgeholt.{% endif %}</p>
+      {% if view.secrets[2] %}
+        <p class="warn"><strong>Abweichend, nicht übernommen:</strong> {{ view.secrets[2]|join(', ') }}. Der Server liefert dafür einen anderen Wert als das Projekt. Studio hat den gespeicherten Wert behalten.</p>
+        <details>
+          <summary>Gespeicherte Werte durch die Werte vom Server ersetzen</summary>
+          <form method="post" action="/secrets/export/{{ result.package_id }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="version" value="{{ result.version }}">
+            <input type="hidden" name="replace" value="yes">
+            {{ check('confirmed', 'Die bisher gespeicherten Werte gehen verloren. Zurück führt nur eine ältere Projektdatei.', consequence=True, required=True) }}
+            <button class="danger">Erneut rückholen und ersetzen</button>
+          </form>
+        </details>
+      {% endif %}
+    {% endif %}
+    <div class="inline">
+      {% if view.next %}
+        <form class="inline" method="post" action="{{ view.next[1] }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">{{ view.next[0] }}</button></form>
+      {% endif %}
+      {% if result and result.package_id %}<a class="button {{ 'secondary' if view.next else 'primary' }}" href="/packages/{{ result.package_id }}">Package öffnen</a>{% endif %}
+      {% if result and result.snapshot %}<a class="button secondary" href="/project-backups">Sicherungen</a>{% endif %}
+      {% if result and result.operation_id %}<a class="button secondary" href="/logs/{{ result.operation_id }}">Ausgabeprotokoll</a>{% endif %}
+      <a class="button secondary" href="/history">Aktivitäten</a>
+    </div>
+  </section>
+  {% if view.log_tail is not none %}
+    <section>
+      <h2>Dienstprotokoll <small>(letzte Zeilen)</small></h2>
+      <pre class="terminal" tabindex="0">{{ view.log_tail }}</pre>
+    </section>
+  {% endif %}
+  <p><a href="/target">Zur Übersicht</a></p>
+{% endblock %}

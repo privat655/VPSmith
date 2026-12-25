@@ -1,0 +1,45 @@
+{
+ "history": 4,
+ "project": "compat",
+ "releases": {
+  "vpsmith/app-compat/1.0.0": "034b78431320a390d9d1d06649ef49e7c83f4356",
+  "vpsmith/core-compat/1.0.0": "034b78431320a390d9d1d06649ef49e7c83f4356"
+ },
+ "secrets": [
+  "admin_password",
+  "app_key",
+  "session_key"
+ ],
+ "snapshot": "core-compat-1.0.0-047d2b01d48243d8ad523ceff0f2e267.tar.age",
+ "state": {
+  "project_name": "compat",
+  "schema": 2,
+  "source": {
+   "kind": "local"
+  },
+  "target": {
+   "apps": [
+    {
+     "id": "app-compat",
+     "release_tag": "vpsmith/app-compat/1.0.0",
+     "version": "1.0.0"
+    }
+   ],
+   "bootstrap_complete": true,
+   "core": {
+    "id": "core-compat",
+    "inputs": {
+     "domain": "compat.test",
+     "public": false,
+     "tls_mode": "internal",
+     "workers": 3
+    },
+    "release_tag": "vpsmith/core-compat/1.0.0",
+    "version": "1.0.0"
+   },
+   "host": "203.0.113.30",
+   "port": 22,
+   "user": "vpsmith"
+  }
+ }
+}

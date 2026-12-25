@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ operation.title }}{% endblock %}
+{% block content %}
+  <header>
+    <p class="eyebrow">Live-Operation</p>
+    <h1>{{ operation.title }}</h1>
+  </header>
+  <p id="status" class="status-running" role="status">Läuft … <span id="elapsed"></span></p>
+  <p><small>Du kannst diese Seite schließen. Die Operation läuft weiter; das Ergebnis steht danach unter Aktivitäten.</small></p>
+  <form method="post" action="/operations/{{ operation.id }}/cancel" data-busy-ok data-confirm="Operation abbrechen? Bereits ausgeführte Schritte bleiben auf dem Ziel bestehen; es gibt kein Rollback.">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary small">Abbrechen</button>
+  </form>
+  <div class="terminal-wrap">
+    <pre id="output" class="terminal" tabindex="0" aria-label="Ausgabe der Operation"></pre>
+    <button type="button" id="follow" class="secondary small follow" hidden>Zur neuesten Zeile</button>
+  </div>
+  <p><a href="/history">Aktivitäten</a> · <a href="/target">Zur Übersicht</a></p>
+{% endblock %}
+{% block scripts %}
+  <script>
+    (() => {
+      const out = document.getElementById("output"), status = document.getElementById("status"), elapsed = document.getElementById("elapsed"), follow = document.getElementById("follow");
+      const started = Date.now(), limit = 1048576;
+      let atEnd = true, size = 0, marker = null;
+      const tick = () => { const seconds = Math.floor((Date.now() - started) / 1000); elapsed.textContent = `(seit ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")})`; };
+      const timer = setInterval(tick, 1000); tick();
+      const toEnd = () => { out.scrollTop = out.scrollHeight; };
+      out.addEventListener("scroll", () => { atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 24; follow.hidden = atEnd; });
+      follow.addEventListener("click", () => { atEnd = true; follow.hidden = true; toEnd(); });
+      const source = new EventSource("/operations/{{ operation.id }}/events");
+      // One text node per line: appending stays cheap, and only the oldest lines are dropped past the limit.
+      source.addEventListener("line", event => {
+        const text = JSON.parse(event.data).text;
+        out.append(text); size += text.length;
+        while (size > limit && out.childNodes.length > 2) {
+          marker ||= out.insertBefore(document.createTextNode("[Frühere Ausgabe gekürzt; siehe Ausgabeprotokoll.]\n"), out.firstChild);
+          const oldest = marker.nextSibling; size -= oldest.textContent.length; oldest.remove();
+        }
+        if (atEnd) toEnd();
+      });
+      source.addEventListener("complete", event => {
+        const data = JSON.parse(event.data);
+        clearInterval(timer); source.close();
+        status.textContent = data.status === "success" ? "Erfolgreich" : "Fehlgeschlagen";
+        status.className = data.status === "success" ? "status-success" : "status-failed";
+        window.location = "/operations/{{ operation.id }}/result";
+      });
+    })();
+  </script>
+{% endblock %}

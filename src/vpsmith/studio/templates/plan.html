@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check, diff_review, form_errors, field_attrs with context %}
+{% block title %}Plan prüfen{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endblock %}
+{% block content %}
+  <header>
+    <p class="eyebrow">Plan</p>
+    <h1>{{ view.label }} <small>{{ package.display_name }} ({{ package.id }})</small></h1>
+  </header>
+  <section>
+    <h2>Was ändert sich?</h2>
+    <table>
+      <tbody>
+        <tr>
+          <th>Version</th>
+          <td>{% if view.old and view.old == view.new %}Gleiche Version <strong>{{ view.new }}</strong>{% else %}{{ view.old or '—' }} → <strong>{{ view.new or '—' }}</strong>{% endif %}</td>
+        </tr>
+        {% if view.note %}<tr><th>Hinweis</th><td>{{ view.note }}</td></tr>{% endif %}
+        {% if view.input_changes %}
+          <tr>
+            <th>Eingaben</th>
+            <td>
+              {% for label, old, new in view.input_changes %}
+                <div>{{ label }}: {{ old }} → <strong>{{ new }}</strong></div>
+              {% endfor %}
+            </td>
+          </tr>
+        {% endif %}
+        <tr>
+          <th>Daten</th>
+          <td>{% if affected_paths %}Persistente Pfade: {% for path in affected_paths %}<code>{{ path }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% if snapshot %}. <strong>Ein Sicherheitspunkt wird vorher erstellt.</strong>{% endif %}{% else %}Keine persistenten Pfade betroffen.{% endif %}</td>
+        </tr>
+        <tr>
+          <th>Ablauf</th>
+          <td><ol class="steps">{% for step in steps %}<li>{{ step|op_label }}</li>{% endfor %}</ol></td>
+        </tr>
+        <tr>
+          <th>Rückweg</th>
+          <td>{{ view.rollback }}</td>
+        </tr>
+        {% if secret_status %}
+          <tr>
+            <th>Secrets</th>
+            <td>{% for label, status in secret_status %}<div>{{ label }}: <strong>{{ status }}</strong></div>{% endfor %}<small>Secret-Werte erscheinen nie im Plan, im Protokoll oder in Git.</small></td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </section>
+  {% if operation == 'remove' %}
+    <section class="danger-zone">
+      <h2>Bestätigen</h2>
+      <p class="danger">Gelöscht werden: Laufzeitintegration{% if package.persistent_paths %}, die persistenten Pfade {{ package.persistent_paths|join(', ') }}{% endif %}{% if removed_secrets %} und die Secrets {{ removed_secrets|join(', ') }}{% endif %}.{% if kept_secrets %} Diese Secrets bleiben{% if package.persistent_paths %} für die Wiederherstellung im verschlüsselten Projekt{% else %}, weil andere installierte Packages sie nutzen{% endif %}: {{ kept_secrets|join(', ') }}.{% endif %}{% if snapshot %} Die persistenten Pfade sichert Studio vorher als Sicherheitspunkt.{% endif %}</p>
+      <form method="post" action="/target/confirm" id="plan-form">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="plan_token" value="{{ plan_token }}">
+        {{ form_errors('remove') }}
+        <label class="field{{ ' invalid' if form_error and form_error.form == 'remove' }}">Zum Bestätigen exakt <code>REMOVE {{ package.id }}</code> eingeben<input name="destructive_confirmation" autocomplete="off" required pattern="REMOVE {{ package.id|replace('.', '\\.') }}" title="Exakt REMOVE {{ package.id }}"{{ field_attrs('remove', 'destructive_confirmation') }}></label>
+        <button class="danger primary">App entfernen</button> <a href="/packages/{{ package.id }}">Abbrechen</a></form>
+    </section>
+  {% else %}
+    <form method="post" action="/target/confirm" id="plan-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      <input type="hidden" name="confirmed" value="yes">
+      {% if adopt_snapshot %}{{ check('adopt_snapshot', 'Bestand vorher sichern: Läuft ' ~ package.id ~ ' schon auf dem VPS, sichert Studio dessen persistente Pfade als Sicherheitspunkt, bevor die erste Anwendung sie ersetzt. Läuft es dort noch nicht, wähle es ab: Fehlende Pfade lassen die Sicherung scheitern, und nichts wird angewendet.', checked=True, consequence=True) }}{% endif %}
+    </form>
+  {% endif %}
+  <h2>Code-Diff gegenüber dem {{ 'installierten Stand' if view.old else 'leeren Stand' }}</h2>
+  {% call diff_review(diff, 'Keine Dateiänderungen gegenüber dem installierten Stand.') %}
+    {% if operation != 'remove' %}<button class="primary" form="plan-form">{{ view.label }}</button> <a href="/packages/{{ package.id }}">Abbrechen</a>{% endif %}
+  {% endcall %}
+  {% if operation != 'remove' %}
+    <p class="inline"><button class="primary" form="plan-form">{{ view.label }}</button> <a href="/packages/{{ package.id }}">Abbrechen</a></p>
+  {% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/vendor/diff2html.min.js"></script>{% endblock %}

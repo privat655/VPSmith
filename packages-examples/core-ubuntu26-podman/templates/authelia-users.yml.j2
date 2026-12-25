@@ -1,0 +1,8 @@
+users:
+  {{ core_admin_user }}:
+    disabled: false
+    displayname: VPSmith Administrator
+    password: {{ authelia_admin_password_digest | to_json }}
+    email: {{ authelia_admin_email | to_json }}
+    groups:
+      - admins

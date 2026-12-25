@@ -1,0 +1,22 @@
+# Shared by every n8n lifecycle playbook. Runtime and Caddy names are the Core interface (core README).
+app_root: /srv/vpsmith/n8n-podman
+runtime_user: vpsmith-run
+runtime_home: /home/vpsmith-run
+quadlet_dir: /home/vpsmith-run/.config/containers/systemd
+secret_dir: /home/vpsmith-run/.config/vpsmith
+runtime_uid: "{{ ansible_facts['getent_passwd'][runtime_user][1] }}"
+runtime_env:
+  HOME: "{{ runtime_home }}"
+  XDG_RUNTIME_DIR: "/run/user/{{ runtime_uid }}"
+core_site: /srv/vpsmith/core-ubuntu26-podman/caddy/sites/n8n-podman.caddy
+caddy_dropin: /home/vpsmith-run/.config/containers/systemd/caddy.container.d/50-n8n-podman.conf
+caddy_reload: [podman, exec, vpsmith-caddy, caddy, reload, --config, /etc/caddy/Caddyfile]
+
+# Images are pinned by digest; the comment names the upstream tag.
+n8n_image: docker.io/n8nio/n8n@sha256:cdd66525a1d289459371ba27a95a4e011ae213a4d56e83f8dbac7199d546460b  # 2.37.8
+postgres_image: docker.io/library/postgres@sha256:621a761097839bdb50207afd6b87a72f38e2d718dd46c3d744828d8917c4f1e0  # 16.15-alpine3.23
+# Users inside the pinned images; with UserNS=nomap container UID n is host UID <first subordinate ID> + n.
+n8n_container_uid: 1000
+postgres_container_uid: 70
+
+public_paths: "{{ public_webhook_paths | default('') | split(',') | map('trim') | reject('equalto', '') | list }}"

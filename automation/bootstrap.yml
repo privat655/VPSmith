@@ -1,0 +1,32 @@
+---
+- name: Verify VPSmith bootstrap
+  hosts: all
+  gather_facts: false
+  tasks:
+    # Bounded: a cloud-init stage that never finishes must not hold the single target lock forever.
+    - name: Wait at most 30 minutes for cloud-init
+      ansible.builtin.raw: timeout 1800 cloud-init status --wait --format json
+      changed_when: false
+      failed_when: false
+      register: vpsmith_cloud_init_raw
+
+    - name: Interpret cloud-init result
+      ansible.builtin.set_fact:
+        vpsmith_cloud_init: "{{ {'status': 'running'} if vpsmith_cloud_init_raw.rc == 124 else vpsmith_cloud_init_raw.stdout | from_json }}"
+
+    - name: Require finished cloud-init without errors
+      ansible.builtin.assert:
+        that:
+          - vpsmith_cloud_init.status is defined and vpsmith_cloud_init.status == 'done'
+          - vpsmith_cloud_init.errors is defined and vpsmith_cloud_init.errors | length == 0
+        fail_msg: "cloud-init is not in a clean done state (exit {{ vpsmith_cloud_init_raw.rc | default('?') }}): status={{ vpsmith_cloud_init.status | default('unknown') }} errors={{ vpsmith_cloud_init.errors | default([]) | to_json }}"
+        success_msg: "cloud-init done{{ ' with recoverable warnings: ' ~ (vpsmith_cloud_init.recoverable_errors | default({}) | to_json) if vpsmith_cloud_init.extended_status | default('') is search('degraded') else '' }}"
+
+    - name: Verify Python 3
+      ansible.builtin.raw: python3 --version
+      changed_when: false
+
+    # VPSmith passes no become password, so every package needs passwordless sudo.
+    - name: Verify passwordless sudo
+      ansible.builtin.raw: sudo -n true
+      changed_when: false

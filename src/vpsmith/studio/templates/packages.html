@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check, form_errors, field_attrs, refill, step_action with context %}
+{% block title %}Packages{% endblock %}
+{% macro git_banner(git, git_error, source_kind, repo_path) %}
+  {% if git_error %}
+    <section class="notice"><strong>Git-Quelle nicht verwendbar.</strong> Der Arbeitsstand bleibt sichtbar; Freigaben und Änderungen sind blockiert.{% if source_kind == 'github' %} Prüfe Netzwerk oder <a href="/settings">PAT</a>.{% else %} Prüfe das lokale Repository unter <code>{{ repo_path }}</code>.{% endif %}</section>
+  {% elif git and git.ahead and git.behind %}
+    <section class="notice danger"><strong>Lokale Commits und GitHub weichen ab.</strong> Studio merged nie von sich aus; du wählst, wie es weitergeht.
+      <form class="inline" method="post" action="/project/sync/rebase">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Meine Commits hinter den GitHub-Stand setzen</button></form>
+      <p><small>Änderungen an verschiedenen Stellen führt Git dabei zusammen; prüfe sie vor der nächsten Freigabe im Freigabe-Diff. Bei einem echten Konflikt ändert Studio nichts und nennt die Dateien.</small></p>
+      <details>
+        <summary>Stattdessen den GitHub-Stand übernehmen</summary>
+        <p><a href="/project/sync/unpublished.patch">Meine {{ git.ahead }} lokalen Commit(s) als Patch herunterladen</a></p>
+        <form method="post" action="/project/sync/adopt">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {{ check('confirm', 'Meine lokalen Commits verwerfen und den GitHub-Stand übernehmen.', consequence=True, required=True, form_name='sync') }}
+          <button class="danger">GitHub-Stand übernehmen</button></form>
+      </details>
+    </section>
+  {% elif git and git.behind %}
+    <section class="notice danger"><strong>Neue GitHub-Änderungen liegen vor.</strong>{% if git.dirty %} Git holt den Stand nur, wenn lokale Änderungen keine der geholten Dateien betreffen. Speichere sie danach erneut.{% endif %}
+      <form class="inline" method="post" action="/project/sync">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="/packages"><button class="primary">Änderungen holen</button></form>
+    </section>
+  {% elif git and git.ahead %}
+    <section class="notice"><strong>{{ git.ahead }} lokale(r) Commit(s) noch nicht auf GitHub.</strong>
+      <form class="inline" method="post" action="/project/push">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button>Erneut pushen</button></form>
+    </section>
+  {% elif git and git.dirty %}
+    <section class="notice"><strong>Lokale Änderungen ohne Commit.</strong> Speichere die Dateien im Editor.</section>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+  <h1>Packages</h1>
+  {% if not source_connected %}
+    <section class="empty">
+      <h2>Keine Package-Quelle eingerichtet</h2>
+      <p>Verwende lokales Git oder verbinde ein bestehendes privates GitHub-Repository.</p><a class="button primary" href="/setup">Zur Einrichtung</a></section>
+  {% else %}
+    {% if request.args.get('git') == 'failed' %}
+      <section class="notice danger"><strong>Git-Speicherung fehlgeschlagen.</strong> Die Dateien bleiben im Projekt.{% if source_kind == 'github' %} Prüfe Netzwerk und PAT.{% endif %}</section>
+    {% elif request.args.get('git') == 'behind' %}
+      <section class="notice"><strong>Lokal gespeichert.</strong> GitHub hat neuere Commits; der Push wartet, bis du nachziehst oder den GitHub-Stand übernimmst.</section>
+    {% endif %}
+    {{ form_errors('sync') }}
+    {{ git_banner(git, git_error, source_kind, repo_path) }}
+    <section>
+      <h2>Projekt-Packages</h2>
+      {% for package, status in cards %}
+        <article>
+          <h3><a href="/packages/{{ package.id }}">{{ package.display_name }}</a> <small>{{ package.id }} · {{ package.kind }}</small></h3>
+          <p>Arbeitsstand <code>{{ package.version }}</code>{% if status.changed %} · <strong class="warn">{{ status.changed|length }} Datei(en) noch nicht freigegeben</strong>{% endif %} → Freigabe <code>{{ status.releases[-1][0] if status.releases else '—' }}</code> → Installiert <code>{{ status.ref.version if status.ref else '—' }}</code> → Prüfung <strong class="{{ 'danger' if status.validation and status.validation.status == 'failed' }}">{{ (status.validation.status|status_label) if status.validation else 'noch nie' }}</strong></p>
+          <div class="inline"><a class="button secondary" href="/packages/{{ package.id }}/edit">Bearbeiten</a>{{ step_action(package.id, status) }}</div>
+        </article>
+      {% else %}
+        <p>Noch keine Packages im Repo. Übernimm ein Beispiel oder lege ein Gerüst an.</p>
+      {% endfor %}
+    </section>
+    {% if invalid %}
+      <section>
+        <h2>Ungültige Packages</h2>
+        {% for item in invalid %}
+          <article>
+            <h3><a href="/packages/{{ item.package_id }}">{{ item.package_id }}</a></h3>
+            <p class="danger">{{ item.error }}</p>
+            <p><a class="button secondary" href="/packages/{{ item.package_id }}/edit?file=module.yaml">module.yaml reparieren</a></p>
+          </article>
+        {% endfor %}
+      </section>
+    {% endif %}
+    <section>
+      <h2>Beispiele übernehmen</h2>
+      {% for example in examples %}
+        <div class="file-row"><span><strong>{{ example.display_name }}</strong> <small>{{ example.id }} · {{ example.kind }}</small></span> <a class="button secondary small" href="/packages/adopt/{{ example.id }}">Vorschau ansehen</a></div>
+      {% else %}
+        <p>Keine neuen Beispiele verfügbar.</p>
+      {% endfor %}
+    </section>
+    <section>
+      <h2>Neues Package-Gerüst</h2>
+      <form class="inline" method="post" action="/packages/create">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('create') }}
+        <label class="{{ 'invalid' if form_error and form_error.form == 'create' and form_error.field == 'package_id' }}">Package-ID<input name="package_id" value="{{ refill('create', 'package_id') }}" placeholder="mein-package" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" required{{ field_attrs('create', 'package_id') }}></label>
+        <label>Typ<select name="kind"><option value="app">App</option><option value="core" {% if refill('create', 'kind') == 'core' %}selected{% endif %}>Core</option></select></label>
+        <button class="secondary">Gerüst anlegen</button></form>
+      <p><small>Erzeugt die Pflichtdateien. module.yaml und die Playbooks füllst du danach im Editor.</small></p>
+    </section>
+  {% endif %}
+{% endblock %}

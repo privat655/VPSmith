@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check with context %}
+{% block title %}{{ 'Verbindung wechseln' if same_server else 'Ziel neu setzen' }}{% endblock %}
+{% block content %}
+  <p class="eyebrow">Plan</p>
+  <h1>{{ 'Verbindung wechseln: gleicher Server' if same_server else 'Ziel neu setzen' }}</h1>
+  <section>
+    <table>
+      <tbody>
+        <tr><th>Bisher</th><td><code>{{ current.host }}</code> · Port {{ current.port }} · Benutzer {{ current.user }}</td></tr>
+        <tr><th>Neu</th><td><code>{{ connection.host }}</code> · Port {{ connection.port }} · Benutzer {{ connection.user }}</td></tr>
+        {% if same_server %}
+          <tr><th>Bleibt</th><td>Alles: Packages und installierte Versionen, Eingaben, Secrets, SSH-Schlüssel, Repository, Sicherheitspunkte und der geprüfte Bootstrap</td></tr>
+          <tr><th>Prüfung</th><td>Studio verbindet sich über die neue Verbindung, ohne Secrets zu übertragen, und speichert sie nur, wenn der Server dort denselben Host-Key zeigt{% if fingerprint %} wie bisher (<code>{{ fingerprint }}</code>){% endif %}. Zeigt er einen anderen, bleibt die bisherige Verbindung.</td></tr>
+          <tr><th>Danach</th><td>Kein Neuaufbau und kein Zurückspielen. Prüfe bei Bedarf alle Packages.</td></tr>
+        {% else %}
+          <tr><th>Bleibt</th><td>Packages und installierte Versionen, Eingaben, Secrets, SSH-Schlüssel, Repository, Sicherheitspunkte</td></tr>
+          <tr><th>Ändert sich</th><td>Studio vergisst die Host-Keys beider Adressen, erzeugt Cloud-init aus der installierten Core-Freigabe neu und setzt den Bootstrap zurück. Der bisherige VPS wird nicht mehr verwaltet.</td></tr>
+          <tr><th>Danach</th><td><ol class="steps">
+            <li>Cloud-init und Public Key beim Anbieter einsetzen, dann den Bootstrap prüfen</li>
+            <li>Den Core in derselben Version anwenden und seinen Sicherheitspunkt zurückspielen (er enthält die TLS-Zertifikate)</li>
+            <li>DNS auf die neue Adresse umstellen</li>
+            <li>Jede App in derselben Version anwenden und ihre Daten zurückspielen</li>
+          </ol><small>Die Übersicht führt durch diese Schritte. Updates folgen erst danach.</small></td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </section>
+  {% if same_server %}
+    {% if not fingerprint %}
+      <p class="notice danger" role="alert"><strong>Kein bekannter Host-Key.</strong> Für die bisherige Verbindung kennt Studio keinen Host-Key und kann deshalb nicht prüfen, ob es derselbe Server ist. Führe zuerst den Verbindungstest über die bisherige Verbindung aus, oder setze das Ziel als neuen Server.</p>
+    {% endif %}
+  {% else %}
+    <section>
+      <h2>Letzter Datenstand je Package</h2>
+      <p>Diese Sicherheitspunkte spielt der Neuaufbau zurück: je Package der neueste, außer ein älterer wurde danach zurückgespielt.</p>
+      <ul>
+        {% for ref, entry in restored %}
+          <li><code>{{ ref.id }}</code> {{ ref.version }}: {% if entry %}{{ entry.info.created_at|local_time }}{% else %}<strong class="warn">keiner</strong>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      <p class="notice"><strong>Läuft der bisherige VPS noch?</strong> Dann zuerst <a href="/project-backups#sicherheitspunkte">alle sichern</a> und ihn danach beim Anbieter ausschalten, nicht löschen, bis der neue läuft. Sonst laufen Apps doppelt, etwa geplante Workflows.</p>
+    </section>
+  {% endif %}
+  {% if not same_server or fingerprint %}
+    <form method="post" action="/target/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      {% if same_server %}
+        {{ check('confirmed', 'Es ist derselbe Server mit seinen aktuellen Daten; nur die Verbindung ist neu.', consequence=True, required=True) }}
+        <div class="inline"><button class="primary">Verbindung prüfen und wechseln</button> <a href="/settings">Abbrechen</a></div>
+      {% else %}
+        {{ check('confirmed', 'Ich habe verstanden: Dieses Projekt verwaltet danach nur noch ' ~ connection.host ~ '.', consequence=True, required=True) }}
+        <div class="inline"><button class="danger primary">Ziel neu setzen</button> <a href="/settings">Abbrechen</a></div>
+      {% endif %}
+    </form>
+  {% else %}
+    <p><a href="/settings">Zurück zu den Einstellungen</a></p>
+  {% endif %}
+{% endblock %}

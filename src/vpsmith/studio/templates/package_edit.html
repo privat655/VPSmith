@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_macros.html" import render_file_tree with context %}
+{% block title %}{{ package.display_name if package else package_id }} bearbeiten{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="/static/vendor/codemirror.min.css">
+  <link rel="stylesheet" href="/static/vendor/show-hint.min.css">
+  <link rel="stylesheet" href="/static/vendor/diff2html.min.css">
+{% endblock %}
+{% block content %}
+  <section class="workbench-section package-edit">
+    <header class="page-head">
+      <h1>{{ package.display_name if package else package_id }} <small>{{ package_id }}{% if package %} · {{ package.kind }} · Arbeitsstand {{ package.version }}{% endif %} · {{ source_label }}</small></h1>
+    </header>
+    {% if git_failed %}
+      <p class="notice danger"><strong>Git-Speicherung fehlgeschlagen.</strong> Der Dateistand bleibt im verschlüsselten Projekt.{% if source_kind == 'github' %} Prüfe Netzwerk und PAT; hole bei neueren GitHub-Änderungen zuerst den Stand.{% else %} Prüfe das lokale Repository.{% endif %}</p>
+    {% elif git_behind %}
+      <section class="notice"><strong>Lokal gespeichert.</strong> GitHub hat neuere Commits; der Push wartet, bis du nachziehst oder unter <a href="/packages">Packages</a> den GitHub-Stand übernimmst.
+        <form class="inline" method="post" action="/project/sync/rebase">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="/packages/{{ package_id }}/edit">
+          <input type="hidden" name="file" value="{{ editor_file or '' }}"><button class="secondary small">Auf GitHub-Stand nachziehen</button></form></section>
+    {% endif %}
+    {% if broken %}
+      <p class="notice danger"><strong>Package-Definition ungültig.</strong> {{ broken.error }} Repariere die betroffene Datei hier im Editor oder lege eine fehlende Datei neu an; Freigabe und Anwendung bleiben blockiert.</p>
+    {% endif %}
+    <div id="package-workbench" class="workbench" data-package-id="{{ package_id }}" data-source-kind="{{ source_kind }}" data-file="{{ editor_file or '' }}">
+      <aside class="workbench-files">
+        <form class="inline create-file" method="post" action="/packages/{{ package_id }}/files/create">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input name="path" aria-label="Pfad der neuen Datei" placeholder="ansible/neu.yml" required><button class="secondary small">Datei anlegen</button></form>
+        {% if file_tree %}
+          <nav aria-label="Package-Dateien">
+            {{ render_file_tree(file_tree, package_id, editor_file) }}
+          </nav>
+        {% else %}
+          <p>Keine Dateien.</p>
+        {% endif %}
+      </aside>
+      <div id="workbench-splitter" class="workbench-splitter" role="separator" aria-label="Breite des Dateibaums" aria-orientation="vertical" aria-valuemin="220" tabindex="0">
+      </div>
+      <div class="workbench-editor">
+        <header class="editor-toolbar"><strong id="editor-file">{{ editor_file or 'Datei auswählen' }}</strong>
+          <div class="editor-actions"><button id="history-toggle" type="button" class="secondary small" {% if not editor_file %}disabled{% endif %}>Dateiverlauf</button>
+            <form id="delete-file-form" method="post" action="/packages/{{ package_id }}/files/delete" {% if not editor_file or editor_file in required %}hidden{% endif %}>
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input id="delete-file-path" type="hidden" name="path" value="{{ editor_file or '' }}"><button class="danger small">Datei löschen</button></form><button id="discard-edit" type="button" class="secondary small" disabled>Änderungen verwerfen</button><button id="save-edit" type="submit" form="editor-form" class="primary small" title="Speichern (Strg+S)" {% if not editor_file %}disabled{% endif %}>Speichern</button>{% if package %}<form method="post" action="/project/release/{{ package_id }}/plan"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary small" id="release-plan">Freigabe planen</button></form>{% endif %}<a class="button secondary small" href="/packages/{{ package_id }}">Schließen</a></div>
+        </header>
+        <div id="history-panel" class="history-panel" hidden>
+          <div class="history-heading"><strong>Dateiverlauf</strong><button id="history-close" type="button" class="secondary small">Schließen</button></div>
+          <p><small>Verglichen wird mit dem letzten lokal gespeicherten Commit. Ungespeicherte Editoränderungen bleiben erhalten.</small></p>
+          <p id="history-current">
+          </p>
+          <div class="history-controls">
+            <label>Früherer Stand<select id="history-select" disabled></select></label><button id="compare-revision" type="button" class="secondary" disabled>Vergleichen</button></div>
+          <p id="history-status" aria-live="polite">
+          </p>
+        </div>
+        <div id="editor-pane">
+          <form id="editor-form" method="post" action="/editor/{{ package_id }}/{{ editor_file or '' }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <textarea id="source" name="content" aria-label="Inhalt von {{ editor_file or 'Datei' }}">{{ editor_content or '' }}</textarea>
+            </form>
+          </div>
+          <div id="revision-pane" hidden>
+            <div class="revision-toolbar"><strong id="revision-title">Früherer Stand</strong>
+              <div class="editor-actions"><button id="restore-revision" type="button" class="primary small">Diesen Stand wiederherstellen</button><button id="close-revision" type="button" class="secondary small">Zurück zum Editor</button></div>
+            </div>
+            <p id="revision-note"><small></small></p>
+            <div id="file-diff" class="diff-body">
+            </div>
+          </div>
+          <div id="editor-status-row" class="inline"><p id="editor-status" aria-live="polite"></p>
+            {% if source_kind == 'github' %}
+              <form id="sync-form" class="inline" method="post" action="/project/sync/rebase" hidden>
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <input type="hidden" name="next" value="/packages/{{ package_id }}/edit">
+                <input type="hidden" name="file" value="{{ editor_file or '' }}"><button class="secondary small">Auf GitHub-Stand nachziehen</button></form>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </section>
+  {% endblock %}
+  {% block scripts %}
+    <script src="/static/vendor/codemirror.min.js"></script>
+      <script src="/static/vendor/yaml.min.js"></script>
+        <script src="/static/vendor/show-hint.min.js"></script>
+          <script src="/static/vendor/diff2html.min.js"></script>
+            <script src="/static/package-workbench.js"></script>
+            {% endblock %}

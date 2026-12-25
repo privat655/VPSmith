@@ -1,0 +1,20 @@
+schema: 1
+id: app-test
+kind: app
+version: "2.0.0"
+display_name: "Test App"
+core: core-test
+requires: []
+inputs:
+  - id: hostname
+    type: string
+    required: true
+    label: "Hostname"
+    help: "Public hostname"
+secrets:
+  - id: admin_password
+    source: user
+    label: "Admin password"
+    help: "Administrator password"
+persistent_paths:
+  - /srv/vpsmith/app-test

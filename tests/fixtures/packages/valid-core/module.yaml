@@ -1,0 +1,19 @@
+schema: 1
+id: core-test
+kind: core
+version: "1.0.0"
+display_name: "Test Core"
+platform:
+  os: ubuntu
+  release: "24.04"
+  arch: amd64
+inputs:
+  - id: swap_gib
+    type: integer
+    required: false
+    default: 2
+    label: "Swap GiB"
+    help: "Swap size"
+secrets: []
+persistent_paths:
+  - /srv/vpsmith/core-test

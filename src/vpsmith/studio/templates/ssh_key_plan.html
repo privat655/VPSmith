@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}SSH-Schlüssel erneuern{% endblock %}
+{% block content %}
+  <p class="eyebrow">Plan</p>
+  <h1>SSH-Schlüssel erneuern</h1>
+  <section>
+    <p>Studio verbindet sich mit <code>{{ target.user }}@{{ target.host }}:{{ target.port }}</code> bisher mit dem Schlüssel <code>{{ fingerprint }}</code>.</p>
+    <ol class="steps">
+      <li>Einen neuen Schlüssel auf dieser Station erzeugen (<code>ssh-keygen</code>).</li>
+      <li>Mit dem bisherigen Schlüssel den neuen in <code>~/.ssh/authorized_keys</code> von {{ target.user }} eintragen.</li>
+      <li>Mit dem neuen Schlüssel verbinden.</li>
+      <li>Studio auf den neuen Schlüssel umstellen{% if cloud_init %} und die Cloud-init für einen späteren neuen Server neu erzeugen{% endif %}, dann das Projekt versiegeln.</li>
+      <li>Mit dem neuen Schlüssel den bisherigen austragen.</li>
+    </ol>
+    <p>Scheitert Schritt 2 oder 3, nutzt Studio weiter den bisherigen Schlüssel und trägt den neuen wieder aus. Scheitert Schritt 5, sind beide eingetragen; das Ergebnis nennt die Zeile, die du dann von Hand entfernst. Liegen die erlaubten Schlüssel des Servers nicht in <code>~/.ssh/authorized_keys</code>, scheitert Schritt 3.</p>
+    <p class="notice"><strong>Exportiere danach eine frische Projektdatei.</strong> Ältere Projektdateien enthalten den bisherigen Schlüssel, mit dem danach niemand mehr auf den VPS kommt.</p>
+    <form class="inline" method="post" action="/target/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      <input type="hidden" name="confirmed" value="yes"><button class="danger primary" type="submit">SSH-Schlüssel erneuern</button> <a href="/settings">Abbrechen</a></form>
+  </section>
+{% endblock %}

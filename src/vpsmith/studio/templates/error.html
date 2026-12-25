@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% set titles = {400: 'Anfrage abgelehnt', 403: 'Zugriff verweigert', 404: 'Nicht gefunden', 409: 'Aktion gerade nicht möglich', 503: 'Studio wird beendet'} %}
+{% block title %}{{ titles.get(code, 'Fehler') }}{% endblock %}
+{% block content %}
+  <section class="notice danger" role="alert">
+    <p class="eyebrow">Aktion blockiert</p>
+    <h1>{{ titles.get(code, 'Aktion fehlgeschlagen') }}</h1>
+    <p>{{ message }}</p>
+    <p class="inline">
+      {% if running_operation %}<a class="button primary" href="/operations/{{ running_operation.id }}">Zur Live-Ansicht</a>{% endif %}
+      <button type="button" class="secondary" onclick="history.back()">Zurück</button>
+      <a class="button secondary" href="{{ '/target' if open_project else '/' }}">{{ 'Zur Übersicht' if open_project else 'Zur Startseite' }}</a>
+    </p>
+  </section>
+{% endblock %}

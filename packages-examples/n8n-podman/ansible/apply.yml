@@ -1,0 +1,239 @@
+---
+- name: Apply n8n reference module
+  hosts: all
+  gather_facts: false
+  become: true
+  vars_files:
+    - vars.yml
+  vars:
+    n8n_owner: "{{ subids.stdout_lines[0] | int + n8n_container_uid }}"
+    n8n_group: "{{ subids.stdout_lines[1] | int + n8n_container_uid }}"
+    postgres_owner: "{{ subids.stdout_lines[0] | int + postgres_container_uid }}"
+    postgres_group: "{{ subids.stdout_lines[1] | int + postgres_container_uid }}"
+
+  pre_tasks:
+    - name: Validate n8n inputs before mutation
+      ansible.builtin.assert:
+        that:
+          - hostname is string
+          - hostname is match('^(?=.{4,253}\\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}\\Z')
+          - timezone is string
+          - timezone is match('^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\\Z')
+          - tls_mode in ['public', 'internal']
+          - public_paths | reject('match', '^/webhook(?:-test|-waiting)?/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*\\Z') | list == []
+        fail_msg: invalid n8n input; public webhook paths must be exact /webhook/... paths without wildcards
+
+    - name: Build the package-local secret namespace
+      ansible.builtin.set_fact:
+        vpsmith_secrets:
+          postgres_password: "{{ postgres_password }}"
+          n8n_encryption_key: "{{ n8n_encryption_key }}"
+      no_log: true
+      diff: false
+
+    - name: Validate n8n secret shape
+      ansible.builtin.assert:
+        that:
+          - vpsmith_secrets.postgres_password | length >= 32
+          - vpsmith_secrets.n8n_encryption_key | length >= 32
+        fail_msg: invalid n8n secret material
+      no_log: true
+      diff: false
+
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    - name: Read the first subordinate uid and gid of the runtime user
+      ansible.builtin.command:
+        argv: [awk, "-F:", -v, "user={{ runtime_user }}", '$1 == user {print $2; nextfile}', /etc/subuid, /etc/subgid]
+      register: subids
+      changed_when: false
+
+    - name: Require subordinate ID ranges for UserNS=nomap
+      ansible.builtin.assert:
+        that:
+          - subids.stdout_lines | length == 2
+          - subids.stdout_lines | select('match', '^[0-9]+\\Z') | list | length == 2
+        fail_msg: the runtime user needs subordinate uid and gid ranges; apply the Core first
+
+  tasks:
+    - name: Create the n8n package root
+      ansible.builtin.file:
+        path: "{{ app_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # Owned by the mapped container users, so no volume needs a recursive chown (:U) on each start.
+    - name: Create the persistent n8n and PostgreSQL directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: '0700'
+      loop:
+        - {path: "{{ app_root }}/n8n", owner: "{{ n8n_owner }}", group: "{{ n8n_group }}"}
+        - {path: "{{ app_root }}/postgres", owner: "{{ postgres_owner }}", group: "{{ postgres_group }}"}
+
+    - name: Create the private n8n configuration directory
+      ansible.builtin.file:
+        path: "{{ secret_dir }}"
+        state: directory
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0700'
+
+    # Secrets are read-only files read via *_FILE, so they never appear in the container environment.
+    - name: Write the n8n secret files for their container users
+      ansible.builtin.copy:
+        dest: "{{ secret_dir }}/{{ item.name }}"
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: '0400'
+        content: "{{ item.value }}"
+      loop:
+        - {name: n8n-podman-postgres.password, owner: "{{ postgres_owner }}", group: "{{ postgres_group }}", value: "{{ vpsmith_secrets.postgres_password }}"}
+        - {name: n8n-podman.db-password, owner: "{{ n8n_owner }}", group: "{{ n8n_group }}", value: "{{ vpsmith_secrets.postgres_password }}"}
+        - {name: n8n-podman.encryption-key, owner: "{{ n8n_owner }}", group: "{{ n8n_group }}", value: "{{ vpsmith_secrets.n8n_encryption_key }}"}
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+      diff: false
+      notify: Restart n8n stack
+
+    - name: Render the n8n environment files
+      ansible.builtin.template:
+        src: "../templates/{{ item }}.j2"
+        dest: "{{ secret_dir }}/{{ item }}"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0600'
+      loop: [n8n-podman-postgres.env, n8n-podman.env]
+      notify: Restart n8n stack
+
+    - name: Render the n8n Quadlet units
+      ansible.builtin.template:
+        src: "../templates/{{ item }}.j2"
+        dest: "{{ quadlet_dir }}/{{ item }}"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0644'
+      loop:
+        - n8n-podman-edge.network
+        - n8n-podman-internal.network
+        - n8n-podman-postgres.container
+        - n8n-podman.container
+      notify: Restart n8n stack
+
+    - name: Attach the Core Caddy to the n8n edge network
+      ansible.builtin.template:
+        src: ../templates/caddy-dropin.conf.j2
+        dest: "{{ caddy_dropin }}"
+        owner: "{{ runtime_user }}"
+        group: "{{ runtime_user }}"
+        mode: '0644'
+      notify: Restart Core Caddy
+
+    # Caddy validates the whole configuration on reload and keeps the running one when it fails.
+    - name: Activate the protected n8n site
+      block:
+        - name: Render the n8n Caddy site
+          ansible.builtin.template:
+            src: ../templates/site.caddy.j2
+            dest: "{{ core_site }}"
+            owner: root
+            group: root
+            mode: '0644'
+            backup: true
+          register: n8n_site
+
+        - name: Reload the Core Caddy with the n8n site
+          ansible.builtin.command:
+            argv: "{{ caddy_reload }}"
+          become_user: "{{ runtime_user }}"
+          environment: "{{ runtime_env }}"
+          when: n8n_site is changed
+          changed_when: true
+      rescue:
+        - name: Restore the previous n8n site
+          ansible.builtin.copy:
+            src: "{{ n8n_site.backup_file }}"
+            dest: "{{ core_site }}"
+            remote_src: true
+            mode: '0644'
+          when: n8n_site.backup_file is defined
+
+        - name: Remove a first n8n site that Caddy rejected
+          ansible.builtin.file:
+            path: "{{ core_site }}"
+            state: absent
+          when: n8n_site is changed and n8n_site.backup_file is not defined
+
+        - name: Report the rejected n8n site
+          ansible.builtin.fail:
+            msg: Caddy rejected the n8n site; the previous configuration stays active
+
+    - name: Generate the n8n user units
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Run pending restarts before the readiness checks
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start n8n services
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ item }}"
+        state: started
+      loop: [n8n-podman-postgres.service, n8n-podman.service]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Wait for PostgreSQL readiness
+      ansible.builtin.command:
+        argv: [podman, exec, n8n-podman-postgres, pg_isready, -U, n8n, -d, n8n]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_postgres_ready
+      changed_when: false
+      retries: 30
+      delay: 2
+      until: n8n_postgres_ready.rc == 0
+
+    - name: Wait for n8n health through the Core Caddy
+      ansible.builtin.command:
+        argv: [podman, exec, vpsmith-caddy, wget, -q, -O, /dev/null, http://n8n-podman:5678/healthz]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_ready
+      changed_when: false
+      retries: 60
+      delay: 2
+      until: n8n_ready.rc == 0
+
+  handlers:
+    - name: Restart n8n stack
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ item }}"
+        state: restarted
+        daemon_reload: true
+      loop: [n8n-podman-postgres.service, n8n-podman.service]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+
+    - name: Restart Core Caddy
+      ansible.builtin.systemd_service:
+        scope: user
+        name: caddy.service
+        state: restarted
+        daemon_reload: true
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"

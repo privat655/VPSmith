@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check with context %}
+{% block title %}Sicherungen{% endblock %}
+{% block content %}
+  <h1>Sicherungen</h1>
+  <section>
+    <h2>Projektdatei</h2>
+    <p><strong>Enthält:</strong> Repository mit vollständiger <code>.git</code>-Historie und Freigabe-Tags, Variablen, Secrets, SSH-Schlüssel (auch privat), den Schlüssel zu allen Sicherheitspunkten, History, Logs. <strong>Enthält nicht:</strong> VPS-Daten, Sicherheitspunkte, App-Exporte.</p>
+    <p>Datei <code>{{ project_name }}-&lt;Datum&gt;.vpsmith.age</code>, verschlüsselt mit dem Projekt-Passwort.{% if local_source %} Bei Lokal-Git ist sie die einzige Kopie von Repo, Historie und Freigaben außerhalb dieses Projekts.{% endif %} Importieren lässt sie sich auf der Startseite, nachdem du das geöffnete Projekt geschlossen hast.</p>
+    <p>Letzter Export: <strong class="{{ 'warn' if not last_export }}">{{ last_export|local_time if last_export else 'noch nie' }}</strong></p>
+    <form method="post" action="/project-backups/export" data-busy-ok data-download-note="Download gestartet. Bewahre die Datei getrennt von dieser Station auf.">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Projektdatei exportieren</button> <span role="status"></span></form>
+  </section>
+  <section id="sicherheitspunkte">
+    <h2>Sicherheitspunkte</h2>
+    <p>Ein Sicherheitspunkt kopiert die persistenten Pfade eines Packages vom VPS auf diese Station. Studio erstellt ihn auch automatisch vor jedem Update. Der Dienst stoppt dafür kurz und wird danach geprüft. Ein Restore ersetzt die Pfade vollständig. Je Package bleiben die {{ retention }} neuesten.</p>
+    {% if refs %}
+      <div class="inline">
+        <form class="inline" method="post" action="/internal-snapshots">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Alle sichern</button></form>
+        {% for ref in refs %}
+          <form class="inline" method="post" action="/internal-snapshots/{{ ref.id }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">{{ ref.id }} {{ ref.version }}</button></form>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p>Keine Packages installiert. Die <a href="/setup">Einrichtung</a> führt zum ersten installierten Stand.</p>
+    {% endif %}
+    {% for snapshot in snapshots %}
+      {% set info = snapshot.info %}
+      <article>
+        {% if info %}
+          {% set restorable = info.package_id in installed_ids %}
+          <h3><code>{{ info.package_id }}</code> {{ info.package_version }} <small>{{ info.created_at|local_time }} · {{ snapshot.size_bytes|filesizeformat }} · {{ 'vor Update' if info.cause == 'update' else 'manuell' }}</small>{% if not restorable %} <span class="badge muted">Package nicht installiert</span>{% endif %}</h3>
+          <p>Freigabe <code>{{ info.release_tag }}</code>{% if snapshot.restored_at %} · <strong class="ok">zuletzt wiederhergestellt: {{ snapshot.restored_at|local_time }}</strong>{% endif %}</p>
+          {% if info.persistent_paths %}
+            <details>
+              <summary>{{ info.persistent_paths|length }} persistente Pfade</summary>
+              <ul>{% for path in info.persistent_paths %}<li><code>{{ path }}</code></li>{% endfor %}</ul>
+            </details>
+          {% else %}
+            <p><small>Enthält keine persistenten Pfade.</small></p>
+          {% endif %}
+          {% if restorable %}
+            <form method="post" action="/internal-snapshots/restore/plan">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="snapshot" value="{{ snapshot.name }}"><button class="danger">Restore planen</button></form>
+          {% else %}
+            <p>Installiere zuerst die Version dieses Sicherheitspunkts mit ihren Eingaben; spiele danach die Daten zurück. Die ursprünglichen Secrets müssen im Projekt vorhanden sein.</p>
+            <form method="post" action="/target/{{ info.package_id }}/plan/apply">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="snapshot" value="{{ snapshot.name }}"><button>Version {{ info.package_version }} neu installieren</button></form>
+          {% endif %}
+        {% else %}
+          <h3><code>{{ snapshot.name }}</code> <small>{{ snapshot.size_bytes|filesizeformat }}</small> <span class="badge warn">nicht lesbar</span></h3>
+          <p>Der Schlüssel dieses Projekts öffnet die Datei nicht. Sie gehört zu einem anderen Projekt gleichen Namens oder ist beschädigt.</p>
+        {% endif %}
+        <details>
+          <summary>Löschen</summary>
+          <form method="post" action="/project-backups/delete-snapshot">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="snapshot" value="{{ snapshot.name }}">
+            {{ check('confirmed', 'Diesen Sicherheitspunkt endgültig löschen.', consequence=True, required=True) }}
+            <button class="danger">Löschen</button></form>
+        </details>
+      </article>
+    {% else %}
+      <p>Noch keine Sicherheitspunkte.</p>
+    {% endfor %}
+  </section>
+  <section>
+    <h2>App-Exporte</h2>
+    <p>Ein App-Export ist ein Download, den ein Package im laufenden Betrieb erzeugt (etwa ein Datenbank-Dump). Studio spielt ihn nicht zurück; dafür gibt es Sicherheitspunkte. Je Package bleiben die {{ retention }} neuesten.</p>
+    {% for package_id, artifacts, paths in module_groups %}
+      <article>
+        <h3>{{ package_id }}</h3>
+        {% if paths %}<p>Enthält laut Package: {% for path in paths %}<code>{{ path }}</code> {% endfor %}</p>{% endif %}
+        {% for artifact in artifacts %}
+          <div class="file-row"><a href="/module-backups/{{ package_id }}/{{ artifact.name }}">{{ artifact.name }}</a><small>{{ artifact.size|filesizeformat }} · {{ artifact.created|local_time }}</small>
+            <form class="inline" method="post" action="/project-backups/delete-export">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="package_id" value="{{ package_id }}">
+              <input type="hidden" name="name" value="{{ artifact.name }}">
+              {{ check('confirmed', 'endgültig löschen', consequence=True, required=True) }}
+              <button class="danger small">Löschen</button></form></div>
+        {% endfor %}
+      </article>
+    {% else %}
+      <p>Noch keine App-Exporte. Packages, die einen Export anbieten, zeigen auf ihrer Seite „App-Export“.</p>
+    {% endfor %}
+    <p><small>App-Exporte sind nach dem Download unverschlüsselt.</small></p>
+  </section>
+  <section>
+    <h2>Kopie außerhalb dieser Station</h2>
+    <p>Projektdatei und Sicherheitspunkte liegen nur auf dieser Station. Kopiere beide Ordner regelmäßig und gemeinsam an einen anderen Ort, etwa mit restic, auf einen USB-Datenträger oder in einen Cloud-Speicher:</p>
+    <ul>
+      <li><code>{{ projects_dir }}/</code> (Projektdateien)</li>
+      <li><code>{{ backups_dir }}/</code> (Sicherheitspunkte und App-Exporte dieses Projekts)</li>
+    </ul>
+    <p>Beide sind verschlüsselt. <strong>Ohne Projekt-Passwort ist die Kopie wertlos</strong>; bewahre es getrennt auf. Kopiere nie <code>open/</code>: Dort liegen bei laufendem Studio alle Werte unverschlüsselt. Nimm ein Werkzeug mit eigener Aufbewahrung statt eines Spiegels, der Löschungen mitnimmt. Nach einem Stationsverlust stellst du beide Ordner im Datenverzeichnis wieder her.</p>
+  </section>
+  <section>
+    <details>
+      <summary><strong>Was ist geschützt?</strong></summary>
+      <table class="cards">
+        <thead>
+          <tr><th>Sicherung</th><th>Schützt</th><th>Schützt nicht</th><th>Rückweg</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Projektdatei</strong></td>
+            <td data-label="Schützt">Repository mit <code>.git</code>, Variablen, Secrets, SSH-Schlüssel, Schlüssel der Sicherheitspunkte, History, Logs</td>
+            <td data-label="Schützt nicht">VPS-Daten</td>
+            <td data-label="Rückweg">Import auf der Startseite</td>
+          </tr>
+          <tr>
+            <td><strong>Sicherheitspunkt</strong></td>
+            <td data-label="Schützt">Die persistenten Pfade eines Packages samt Freigabe und Eingaben</td>
+            <td data-label="Schützt nicht">Änderungen nach seiner Erstellung</td>
+            <td data-label="Rückweg">Restore, auch auf einem neuen VPS nach „Ziel neu setzen“</td>
+          </tr>
+          <tr>
+            <td><strong>App-Export</strong></td>
+            <td data-label="Schützt">Was das Package exportiert</td>
+            <td data-label="Schützt nicht">Den Rest des Systems</td>
+            <td data-label="Rückweg">Kein Studio-Ablauf; laut Package</td>
+          </tr>
+        </tbody>
+      </table>
+    </details>
+  </section>
+{% endblock %}

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_macros.html" import station_list, step_action with context %}
+{% block title %}Übersicht{% endblock %}
+{% block content %}
+  {% set local_source = state.source and state.source.kind == 'local' %}
+  {% set git_labels = {'unconnected':'nicht eingerichtet','unreachable':'nicht erreichbar','diverged':'abweichend','ahead': git.ahead ~ ' voraus','behind': git.behind ~ ' verfügbar','dirty':'lokale Änderungen','clean': ('bereit' if local_source else 'synchron')} %}
+  <h1>Übersicht</h1>
+  <section class="status-strip">
+    <div><span>Ziel</span><strong class="{{ 'ok' if state.target else 'warn' }}">{{ state.target.host if state.target else 'nicht eingerichtet' }}</strong></div>
+    <div><span>Bootstrap</span><strong class="{{ 'ok' if state.target and state.target.bootstrap_complete else 'warn' }}">{{ 'geprüft' if state.target and state.target.bootstrap_complete else ('offen' if state.target else '—') }}</strong></div>
+    <div><span>{{ 'Lokales Git' if local_source else ('GitHub' if state.source else 'Git-Quelle') }}</span><strong id="git-status" aria-live="polite" class="{{ 'ok' if git.kind == 'clean' else ('danger' if git.kind in ('diverged', 'behind') else 'warn') }}">{{ git_labels[git.kind] }}</strong></div>
+  </section>
+  {% if state.source and state.source.kind == 'github' %}
+    <section id="git-refresh-notice" class="notice" hidden><strong id="git-refresh-message"></strong> <a id="git-refresh-link" href="/packages">Öffnen</a></section>
+  {% endif %}
+  {% if diagnosis %}
+    <section class="notice danger"><strong>Bootstrap-Diagnose:</strong> {{ diagnosis.title }}{% if diagnosis.log %} · <a href="/logs/{{ diagnosis.log }}">Protokoll</a>{% endif %}
+      <p>{% for attempt in bootstrap_attempts %}{{ attempt.finished_at|local_time }}: {{ attempt.status|status_label }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    </section>
+  {% endif %}
+  {% include "_next_action.html" %}
+  {% if snapshot_reminder %}
+    <section class="notice"><strong>Sicherheitspunkt fällig:</strong> {% for package_id, age in snapshot_reminder %}{{ package_id }} ({{ 'noch keiner' if age is none else 'vor ' ~ age ~ ' Tagen' }}){% if not loop.last %}, {% endif %}{% endfor %}.
+      <form class="inline" method="post" action="/internal-snapshots">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary small">Alle sichern</button></form> <a href="/project-backups">Zu den Sicherungen</a></section>
+  {% endif %}
+  {% if b2_reminder %}
+    <section class="notice"><strong>{{ b2_reminder }}</strong> <a href="/project-backups">Zu den Sicherungen</a></section>
+  {% endif %}
+  {% if stations_list %}
+    <section>
+      <h2>Einrichtung</h2>
+      {{ station_list(stations_list) }}
+    </section>
+  {% endif %}
+  <section>
+    <h2>Package-Gesundheit</h2>
+    {% if state.target %}
+      <table class="cards">
+        <thead>
+          <tr>
+            <th>Package</th>
+            <th>Installiert</th>
+            <th>Letzte Prüfung</th>
+            <th>Nächster Schritt</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in health %}
+            <tr>
+              <td><a href="/packages/{{ item.package_id }}">{{ item.package_id }}</a></td>
+              <td data-label="Installiert">{{ item.version }}{% if item.update_available %} → {{ item.latest_version }} verfügbar{% endif %}</td>
+              <td data-label="Letzte Prüfung" class="{{ 'danger' if item.validation_failed }}">{{ (item.validation_status|status_label) if item.validation_status else 'noch nie' }}{% if item.validation_age_days is not none %} · vor {{ item.validation_age_days }} Tag(en){% endif %}</td>
+              <td data-label="Nächster Schritt">{% if steps.get(item.package_id) %}{{ step_action(item.package_id, steps.get(item.package_id), due=item.validation_due, button=False) }}{% else %}<a href="/packages/{{ item.package_id }}">Details</a>{% endif %}</td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="4">Noch keine Packages installiert.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>Noch kein Ziel-VPS eingerichtet. Die <a href="/setup">Einrichtung</a> führt zur ersten Anwendung.</p>
+    {% endif %}
+  </section>
+{% endblock %}
+{% block scripts %}
+  {% if state.source and state.source.kind == 'github' and not operation_running %}
+    <script>(()=>{const status=document.getElementById('git-status'),notice=document.getElementById('git-refresh-notice'),message=document.getElementById('git-refresh-message'),link=document.getElementById('git-refresh-link');fetch('/project/github/status',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({_csrf:{{ csrf_token|tojson }}})}).then(response=>response.ok?response.json():Promise.reject()).then(git=>{const card=document.getElementById('next-action');if(card&&git.action_html)card.outerHTML=git.action_html;const labels={unconnected:'nicht verbunden',unreachable:'nicht erreichbar',diverged:'abweichend',dirty:'lokale Änderungen',clean:'synchron'},tagNotice=git.tags_changed?'GitHub-Freigaben haben sich geändert.':'';status.textContent=git.kind==='clean'&&git.tags_changed?'geänderte Freigaben':git.kind==='ahead'?`${git.ahead} voraus`:git.kind==='behind'?`${git.behind} verfügbar`:labels[git.kind]||git.kind;status.className=git.kind==='clean'&&!git.tags_changed?'ok':git.kind==='behind'||git.kind==='diverged'||git.tags_changed?'danger':'warn';const notices={behind:'Neue GitHub-Änderungen liegen vor.',diverged:'Lokale Commits und GitHub weichen ab.',unreachable:'GitHub ist momentan nicht erreichbar.'},alert=tagNotice||notices[git.kind];notice.hidden=!alert;if(!notice.hidden){message.textContent=alert;notice.className=git.tags_changed||git.kind==='behind'||git.kind==='diverged'?'notice danger':'notice';link.href=git.kind==='unreachable'?'/settings':'/packages';link.textContent=git.kind==='unreachable'?'Verbindung prüfen':'Packages öffnen'}}).catch(()=>{status.textContent='nicht erreichbar';status.className='warn';message.textContent='GitHub ist momentan nicht erreichbar.';notice.className='notice';notice.hidden=false;link.href='/settings';link.textContent='Verbindung prüfen'})})()</script>
+  {% endif %}
+{% endblock %}

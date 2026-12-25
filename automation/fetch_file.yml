@@ -1,0 +1,21 @@
+---
+- name: Fetch a VPSmith package result file
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Fetch and remove package result
+      block:
+        - name: Fetch package result
+          ansible.builtin.fetch:
+            src: "{{ vpsmith_file_remote }}"
+            dest: "{{ vpsmith_file_local }}"
+            flat: true
+          no_log: true
+      always:
+        - name: Remove private result directory
+          ansible.builtin.file:
+            path: "{{ vpsmith_file_remote | dirname }}"
+            state: absent
+          changed_when: false
+          no_log: true

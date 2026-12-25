@@ -1,0 +1,78 @@
+---
+- name: Create n8n module backup
+  hosts: all
+  gather_facts: false
+  become: true
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    - name: Create application-native n8n backup
+      block:
+        - name: Export n8n workflows
+          ansible.builtin.command:
+            argv:
+              - podman
+              - exec
+              - n8n-podman
+              - n8n
+              - export:workflow
+              - --backup
+              - --output=/home/node/.n8n/vpsmith-module-backup
+          become_user: "{{ runtime_user }}"
+          environment: "{{ runtime_env }}"
+          changed_when: true
+
+        - name: Export PostgreSQL database
+          ansible.builtin.command:
+            argv:
+              - podman
+              - exec
+              - n8n-podman-postgres
+              - pg_dump
+              - -U
+              - n8n
+              - -Fc
+              - -f
+              - /var/lib/postgresql/data/vpsmith-module-backup.dump
+              - n8n
+          become_user: "{{ runtime_user }}"
+          environment: "{{ runtime_env }}"
+          changed_when: true
+
+        # tar truncates the existing file and keeps its private mode; no world-readable window.
+        - name: Create private n8n module backup artifact
+          ansible.builtin.file:
+            path: "{{ app_root }}/module-backup.tar.zst"
+            state: touch
+            owner: root
+            group: root
+            mode: '0600'
+            follow: false
+          changed_when: false
+
+        - name: Assemble n8n module backup artifact
+          ansible.builtin.command:
+            argv:
+              - tar
+              - --zstd
+              - -C
+              - "{{ app_root }}"
+              - -cf
+              - "{{ app_root }}/module-backup.tar.zst"
+              - n8n/vpsmith-module-backup
+              - postgres/vpsmith-module-backup.dump
+          changed_when: true
+      always:
+        - name: Remove temporary native backup data
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ app_root }}/n8n/vpsmith-module-backup"
+            - "{{ app_root }}/postgres/vpsmith-module-backup.dump"
+          changed_when: false

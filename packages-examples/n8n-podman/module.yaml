@@ -1,0 +1,42 @@
+schema: 1
+id: n8n-podman
+kind: app
+version: "1.0.0"
+display_name: "n8n"
+core: core-ubuntu26-podman
+requires: []
+inputs:
+  - id: hostname
+    type: string
+    required: true
+    label: Hostname
+    help: Public HTTPS hostname for n8n.
+  - id: timezone
+    type: string
+    required: false
+    default: Europe/Berlin
+    label: Timezone
+  - id: tls_mode
+    type: choice
+    required: false
+    default: public
+    choices: [public, internal]
+    label: TLS mode
+  - id: public_webhook_paths
+    type: string
+    required: false
+    default: ""
+    label: Public webhook paths
+    help: "Comma-separated exact paths that skip the login, for example /webhook/github-push. Empty keeps every path behind Authelia."
+secrets:
+  - id: postgres_password
+    source: generated
+    label: PostgreSQL password
+  - id: n8n_encryption_key
+    source: generated
+    label: n8n encryption key
+persistent_paths:
+  - /srv/vpsmith/n8n-podman/n8n
+  - /srv/vpsmith/n8n-podman/postgres
+backup_artifact_paths:
+  - /srv/vpsmith/n8n-podman/module-backup.tar.zst

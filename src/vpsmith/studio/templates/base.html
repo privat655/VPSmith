@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{% block title %}VPSmith Studio{% endblock %} · VPSmith</title>
+    <link rel="stylesheet" href="/static/studio.css">
+    {% block head %}{% endblock %}
+  </head>
+  <body{% if operation_running %} class="busy"{% endif %}>
+    <a class="skip-link" href="#content">Zum Inhalt</a>
+    <main>
+      {% if open_project %}
+        <header class="shell">
+          <div class="shell-row">
+            <p class="eyebrow">Projekt {{ open_project.name }}</p>
+            <div class="shell-side"><span class="badge">geöffnet</span>
+              <form class="inline" method="post" action="/projects/close" data-busy-ok>
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary small" {% if operation_running %}disabled title="Schließen ist möglich, sobald die Zieloperation beendet ist."{% endif %}>Projekt schließen</button></form>
+            </div>
+          </div>
+          <nav class="shell-nav" aria-label="Bereiche">
+            {% if setup_progress %}<a href="/setup" class="setup-link" data-label="Einrichtung {{ setup_progress[0] }}/{{ setup_progress[1] }}" {% if active_area == 'setup' %}aria-current="page"{% endif %}>Einrichtung {{ setup_progress[0] }}/{{ setup_progress[1] }}</a>{% endif %}
+            {% for key, label, path in nav_areas %}<a href="{{ path }}" data-label="{{ label }}" {% if key == active_area %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+          </nav>
+          {% if running_operation %}
+            <div class="busy-band" role="status">Operation läuft: <strong>{{ running_operation.title }}</strong> · <a href="/operations/{{ running_operation.id }}">Live-Ansicht</a> · Aktionen sind gesperrt, bis sie endet.</div>
+          {% elif last_entry %}
+            <p class="last-op">Letzte Operation: {{ last_entry.operation|op_label }} · {{ last_entry.status|status_label }} · <a href="/logs/{{ last_entry.operation_id }}">Protokoll</a></p>
+          {% endif %}
+        </header>
+      {% endif %}
+      <div id="content">
+        {% if notice %}<section class="notice notice-ok" role="status"><strong>{{ notice }}</strong></section>{% endif %}
+        {% block content %}{% endblock %}
+      </div>
+      <footer class="studio-versions">{{ studio_versions }}</footer>
+    </main>
+    <script src="/static/studio.js" defer></script>
+    {% block scripts %}{% endblock %}
+  </body>
+</html>

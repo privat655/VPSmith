@@ -1,0 +1,11 @@
+---
+- name: Delete declared VPSmith persistent paths
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Remove declared persistent paths
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ vpsmith_persistent_paths }}"

@@ -1,0 +1,9 @@
+schema: 1
+id: invalid-no-core
+kind: app
+version: "1.0.0"
+display_name: "Invalid"
+requires: []
+inputs: []
+secrets: []
+persistent_paths: []

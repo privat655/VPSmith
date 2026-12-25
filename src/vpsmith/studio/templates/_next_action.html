@@ -1,0 +1,16 @@
+{#- The overview's card "Nächste Aktion"; the GitHub status refresh renders it again (routes_target.github_status). -#}
+{% if action %}
+  <section class="next-action" id="next-action">
+    <p class="eyebrow">Nächste Aktion</p>
+    <h2>{{ action.title }}</h2>
+    <p>{{ action.detail }}</p>
+    {% if action.form %}
+      <form class="inline" method="post" action="{{ action.form }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">{% for name, value in action.fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<button class="primary">{{ action.button }}</button></form>{% else %}<a class="button primary" href="{{ action.href }}">{{ action.button }}</a>{% endif %}</section>
+{% else %}
+  <section class="next-action clear" id="next-action">
+    <p class="eyebrow">Nächste Aktion</p>
+    <h2>Alles aktuell</h2>
+    <p>Kein Handlungsbedarf.{% if clear_age is not none %} Älteste letzte Prüfung vor {{ clear_age }} Tag(en).{% endif %} Details unter <a href="/packages">Packages</a>.</p>
+  </section>
+{% endif %}

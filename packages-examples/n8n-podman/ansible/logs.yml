@@ -1,0 +1,25 @@
+---
+# Ansible prints command output only when a task shows it, so the read is followed by a debug task.
+- name: Read n8n reference module logs
+  hosts: all
+  gather_facts: false
+  become: true
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Read the runtime user account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ runtime_user }}"
+
+    - name: Read recent n8n logs
+      ansible.builtin.command:
+        argv: [journalctl, --user, -u, n8n-podman.service, -u, n8n-podman-postgres.service, -n, '200', --no-pager]
+      become_user: "{{ runtime_user }}"
+      environment: "{{ runtime_env }}"
+      register: n8n_logs
+      changed_when: false
+
+    - name: Show recent n8n logs
+      ansible.builtin.debug:
+        msg: "{{ n8n_logs.stdout_lines }}"

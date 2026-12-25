@@ -1,0 +1,21 @@
+schema: 1
+id: app-example
+kind: app
+version: "1.0.0"
+display_name: "Application Lifecycle Fixture"
+core: core-test
+requires: []
+inputs:
+  - id: fixture_root
+    type: string
+    required: true
+    label: Fixture root
+    help: Temporary target path used only by the U06 E2E fixture.
+  - id: message
+    type: string
+    required: false
+    default: hello-u06
+    label: Message
+    help: Non-secret value persisted by the fixture.
+secrets: []
+persistent_paths: []

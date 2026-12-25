@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_macros.html" import form_errors, text_field, check, field_attrs with context %}
+{% block title %}VPSmith Studio{% endblock %}
+{% block content %}
+  <h1>VPSmith Studio</h1>
+  {% if open_project %}
+    <section class="hero">
+      <h2>{{ open_project.name }}</h2>
+      <p>Dieses Projekt ist geöffnet. Ein anderes Projekt öffnen, anlegen oder importieren: Schließe zuerst dieses Projekt.</p>
+      <div class="inline" style="justify-content:center"><a class="button primary" href="/target">Projekt fortsetzen</a>
+        <form class="inline" method="post" action="/projects/close">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Projekt schließen</button></form>
+      </div>
+    </section>
+  {% elif unsealed %}
+    {% if form_error and not form_error.form.startswith('recover-') %}<p class="form-alert" role="alert">{{ form_error.message }}</p>{% endif %}
+    {% for name in unsealed %}
+      <section>
+        <h2>Unversiegelter Arbeitsbereich: {{ name }}</h2>
+        <p>Studio wurde beendet, ohne dieses Projekt zu versiegeln. Der Arbeitsbereich kann neuere Änderungen als der Container enthalten. Bis zur Entscheidung bleiben alle Projekte gesperrt.</p>
+        <form method="post" action="/projects/recover">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="name" value="{{ name }}">
+          {{ form_errors('recover-' ~ name) }}
+          {{ text_field('recover-' ~ name, 'Projekt-Passwort', 'password', type='password', hint='Prüft das Passwort am vorhandenen Container und versiegelt dann diesen Arbeitsbereich.', attrs='required maxlength="1024" autocomplete="current-password" autofocus') }}
+          <button class="primary">Versiegeln und öffnen</button></form>
+        <form method="post" action="/projects/discard-unsealed">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="name" value="{{ name }}">
+          {{ check('confirm', 'Arbeitsbereich verwerfen: Nicht versiegelte Änderungen gehen verloren; der Container behält den Stand der letzten Versiegelung.', consequence=True, required=True, form_name='recover-' ~ name) }}
+          <button class="danger">Verwerfen</button></form>
+      </section>
+    {% endfor %}
+  {% else %}
+    <section>
+      <h2>Projekte</h2>
+      {% for project in projects %}
+        {% set failed = form_error and form_error.form == 'open' and form.get('name') == project.name %}
+        <form class="project-row" method="post" action="/projects/open">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="name" value="{{ project.name }}">
+          <strong class="project-name">{{ project.name }}</strong>
+          <input type="password" name="password" aria-label="Projekt-Passwort für {{ project.name }}" placeholder="Projekt-Passwort" required maxlength="1024" autocomplete="current-password"{% if failed %} autofocus{% endif %}{% if failed %} aria-invalid="true" aria-describedby="open-error"{% endif %}><button>Öffnen</button>
+          {% if failed %}<span class="field-error" id="open-error" role="alert">{{ form_error.message }}</span>{% endif %}
+        </form>
+      {% else %}
+        <p>Noch keine Projekte. Lege ein neues an oder importiere eine Projektdatei.</p>
+      {% endfor %}
+    </section>
+    <div class="home-grid">
+      <section>
+        <h2>Neues Projekt anlegen</h2>
+        <p>Ein Projekt ist ein verschlüsselter Container für genau einen Ziel-VPS.</p>
+        <form method="post" action="/projects/new">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {{ form_errors('create') }}
+          {{ text_field('create', 'Projektname', 'name', hint='1–64 Zeichen: Buchstaben, Ziffern, Punkt, Binde- oder Unterstrich.', attrs='required pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}"') }}
+          {{ text_field('create', 'Projekt-Passwort', 'password', type='password', hint='12 bis 1024 Zeichen.', attrs='minlength="12" maxlength="1024" required autocomplete="new-password"') }}
+          {{ text_field('create', 'Passwort wiederholen', 'password_confirm', type='password', attrs='minlength="12" maxlength="1024" required autocomplete="new-password"') }}
+          {{ check('password_loss', 'Kein Wiederherstellungsweg: Ohne Passwort oder eine exportierte Projektdatei ist das Projekt verloren. Nur ein verbundenes GitHub-Repo bewahrt den Package-Code zusätzlich auf.', checked=form_error and form_error.form == 'create' and form.get('password_loss') == 'yes', consequence=True, required=True, form_name='create') }}
+          <button class="primary">Projekt anlegen</button></form>
+      </section>
+      <section>
+        <h2>Projekt importieren</h2>
+        <p>Aus einer exportierten Projektdatei. Studio legt eine Kopie im Datenverzeichnis an, öffnet sie und arbeitet mit ihr weiter; die gewählte Datei bleibt unverändert. Sicherheitspunkte enthält sie nicht: Nach einem Stationswechsel kopierst du <code>backups/&lt;Projekt&gt;/</code> ins Datenverzeichnis dazu.</p>
+        <form method="post" action="/project-backups/import" enctype="multipart/form-data">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {{ form_errors('import') }}
+          <label class="field">Projektdatei (<code>.vpsmith.age</code>)<input type="file" name="artifact" required{{ field_attrs('import', 'artifact') }}></label>
+          {{ text_field('import', 'Projekt-Passwort', 'password', type='password', attrs='required maxlength="1024" autocomplete="current-password"') }}
+          {{ check('replace', 'Vorhandenes Projekt gleichen Namens ersetzen. Die bisherige Projektdatei kommt nach replaced/ im Datenverzeichnis.', consequence=True, form_name='import') }}
+          <button>Importieren und öffnen</button></form>
+      </section>
+    </div>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,11 @@
+schema: 1
+id: invalid-path
+kind: app
+version: "1.0.0"
+display_name: "Invalid"
+core: core-test
+requires: []
+inputs: []
+secrets: []
+persistent_paths:
+  - /var

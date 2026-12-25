@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% from "_macros.html" import apply_form, version_choice with context %}
+{% block title %}{{ package.display_name if package else package_id }}{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>{{ package.display_name if package else package_id }} <small>{{ package_id }}{% if package and not broken %} · {{ package.kind }} · Arbeitsstand {{ package.version }}{% endif %}</small></h1><a class="button secondary" href="/packages/{{ package_id }}/edit">Bearbeiten</a></div>
+  {% if request.args.get('git') == 'failed' %}
+    <section class="notice danger"><strong>Git-Speicherung fehlgeschlagen.</strong> Der Dateistand bleibt im verschlüsselten Projekt.{% if source_kind == 'github' %} Prüfe Netzwerk und PAT; hole bei neueren GitHub-Änderungen zuerst den Stand unter <a href="/packages">Packages</a>.
+        <form class="inline" method="post" action="/project/push">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="package_id" value="{{ package_id }}"><button>Erneut pushen</button></form>{% else %} Prüfe das lokale Repository.{% endif %}</section>
+  {% elif request.args.get('git') == 'behind' %}
+    <section class="notice"><strong>Lokal gespeichert.</strong> GitHub hat neuere Commits; der Push wartet, bis du unter <a href="/packages">Packages</a> nachziehst oder den GitHub-Stand übernimmst.</section>
+  {% endif %}
+  {% if broken %}
+    <section class="notice danger"><strong>Package-Definition ungültig.</strong> {{ broken.error }}
+      <p>Repariere die Datei auf der <a href="/packages/{{ package_id }}/edit">Bearbeitungsseite</a> oder lege eine fehlende Datei an. Der Arbeitsstand kann bis dahin nicht freigegeben werden.</p>
+      {% if installed_package %}<p>Der installierte Stand {{ ref.version }} bleibt unabhängig davon bedienbar.</p>{% endif %}
+    </section>
+  {% else %}
+    {% set synced = git and git.in_sync %}
+    <section class="status-strip">
+      <div><span>Arbeitsstand</span><strong class="{{ 'warn' if changed }}">{{ package.version }}{% if changed %} · {{ changed|length }} geändert{% endif %}</strong></div>
+      <div><span>{{ source_label }}</span><strong class="{{ 'ok' if synced else 'warn' }}">{{ ('synchron' if source_kind == 'github' else 'gespeichert') if synced else 'nicht gespeichert' }}</strong></div>
+      <div><span>Letzte Freigabe</span><strong>{{ releases[-1][0] if releases else 'noch keine' }}</strong></div>
+      <div><span>Installiert</span><strong>{{ ref.version if ref else '—' }}</strong></div>
+      <div><span>Ziel</span><strong class="{{ 'ok' if target_state and target_state.bootstrap_complete else 'warn' }}">{{ ('verbunden' if target_state.bootstrap_complete else 'ungeprüft') if target_state else 'offen' }}</strong></div>
+      {% if ref %}
+        <div><span>Letzte Prüfung</span><strong class="{{ 'danger' if validation and validation.get('status') == 'failed' }}">{{ (validation.get('status')|status_label) if validation and validation.get('finished_at') else 'noch nie' }}{% if validation and validation.get('finished_at') %} · {{ validation.get('finished_at')|local_time }}{% endif %}</strong>{% if validation and validation.get('error') %}<small>{{ validation.get('error') }}</small>{% endif %}</div>
+      {% endif %}
+    </section>
+
+    <section class="next-action" id="naechster-schritt">
+      <p class="eyebrow">Nächster Schritt</p>
+      {% if step == 'repair_release' %}
+        <h2>Freigabe reparieren</h2>
+        <p>Ein benötigter Release-Tag ist lokal nicht verfügbar. Stelle den unveränderten Tag in der Git-Quelle wieder her und lade die Seite neu. Freigabe und Zielaktionen bleiben blockiert.</p>
+      {% elif step == 'recover_secrets' %}
+        <h2>Schritt 1: Secrets vom Bestand rückholen</h2>
+        <p>Hole rückholbare Secrets aus der laufenden Anwendung, bevor du eine Freigabe anwendest. Das Ergebnis nennt Werte, die du neu setzen musst.</p>
+        <form method="post" action="/secrets/export/{{ package.id }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="version" value="{{ export_package.version }}"><button class="primary">Secrets vom Bestand rückholen</button></form>
+        {% if apply %}
+          <details>
+            <summary>Ohne Rückholung fortfahren: {{ apply[2] }}</summary>
+            {% if apply[0].secrets|selectattr('source', 'equalto', 'generated')|list %}<p class="notice">Ohne Rückholung erzeugt Studio fehlende generierte Secrets neu. Passen sie nicht zum Bestand, kann die App ihre Daten nicht mehr lesen.</p>{% endif %}
+            {% if adopting and releases|length > 1 %}{{ version_choice(package.id, releases, apply[0].version) }}{% endif %}
+            {{ apply_form(apply[0], apply[1], 'Plan prüfen', apply_secrets, primary=False) }}
+          </details>
+        {% endif %}
+      {% elif step == 'release' %}
+        <h2>Version freigeben</h2>
+        <p>{{ changed|length }} Datei(en) seit der letzten Freigabe geändert. Nur freigegebene Stände lassen sich anwenden.</p>
+        <form class="inline" method="post" action="/project/release/{{ package.id }}/plan">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Freigabe planen</button></form>
+      {% elif step == 'repair_git' %}
+        <h2>Git-Quelle reparieren</h2>
+        <p>Freigaben und Zielaktionen bleiben blockiert, bis die Package-Quelle wieder lesbar ist.</p>
+      {% elif step == 'validation_failed' %}
+        <h2>Prüfung fehlgeschlagen</h2>
+        <p>{{ validation.get('error') or 'Sieh dir das Protokoll an.' }}{% if validation.get('operation_id') %} <a href="/logs/{{ validation.get('operation_id') }}">Protokoll</a>{% endif %}</p>
+        <form class="inline" method="post" action="/target/{{ package.id }}/validate">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Erneut prüfen</button></form>
+      {% elif step == 'apply' %}
+        <h2>{{ apply[2] }}</h2>
+        <p>Zielversion {{ apply[0].version }}{% if ref %} (installiert: {{ ref.version }}){% endif %}. Vor der Ausführung zeigt Studio den Plan mit Auswirkungen und Diff.</p>
+        {% if adopting and releases|length > 1 %}{{ version_choice(package.id, releases, apply[0].version) }}{% endif %}
+        {{ apply_form(apply[0], apply[1], 'Plan prüfen', apply_secrets) }}
+      {% elif step == 'current' %}
+        <h2>Aktuell</h2>
+        <p>Installiert und auf dem neuesten freigegebenen Stand.</p>
+        <form class="inline" method="post" action="/target/{{ package.id }}/validate">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Prüfen</button></form>
+      {% elif step == 'no_target' %}
+        <h2>Ziel-VPS verbinden</h2>
+        <p>Eine Freigabe lässt sich erst anwenden, wenn der Ziel-VPS verbunden und geprüft ist.</p><a class="button primary" href="/setup">Einrichtung öffnen</a>
+      {% elif step == 'bootstrap_first' %}
+        <h2>Bootstrap offen</h2>
+        <p>Prüfe zuerst die Erstverbindung.</p><a class="button primary" href="/setup">Zur Einrichtung</a>
+      {% elif step == 'desired_missing' %}
+        <h2>Core-Freigabe fehlt</h2>
+        <p>Die Cloud-init stammt aus Version {{ desired_version }} dieses Core, doch er hat keine Freigabe. Gib eine Version frei; die erste Anwendung nutzt die neueste.</p>
+      {% elif step == 'no_core' %}
+        <h2>Core erforderlich</h2>
+        <p>Apps brauchen einen installierten Core mit passender Kompatibilität.</p>
+      {% else %}
+        <h2>Freigabe erforderlich</h2>
+        <p>Gib eine Version frei, um dieses Package anzuwenden.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+
+    {% if ref and installed_package %}
+      <section>
+        <h2>Routine</h2>
+        <div class="inline">
+          <form method="post" action="/target/{{ package.id }}/validate">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Prüfen</button></form>
+          {% if has_logs %}
+            <form method="post" action="/target/{{ package.id }}/logs">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Dienstprotokoll</button></form>
+          {% endif %}
+          {% for op in optional_ops %}
+            <form method="post" action="/target/{{ package.id }}/{{ op }}"{% if op == 'stop' %} data-confirm="{{ package.id }} stoppen? Der Dienst ist danach nicht erreichbar."{% endif %}>
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">{{ op|op_label }}</button></form>
+          {% endfor %}
+        </div>
+      </section>
+      {% if not rebuilding %}
+        <section>
+          <details {% if form_error and form_error.form == 'configure' %}open{% endif %}>
+            <summary><strong>Konfiguration ändern</strong> <small>Version {{ ref.version }} mit anderen Werten erneut anwenden</small></summary>
+            {{ apply_form(installed_package, ref.input_values, 'Plan prüfen', configure_secrets, form_name='configure', primary=False) }}
+          </details>
+          {% if previous %}
+            <details {% if form_error and form_error.form == 'back' %}open{% endif %}>
+              <summary><strong>Zurück auf {{ previous.version }}</strong> <small>die Freigabe, die vor {{ ref.version }} hier lief, wieder anwenden</small></summary>
+              <p>Das Package hat keine persistenten Daten, also führt der Rückweg über die vorige Freigabe. Studio prüft sie lokal gegen den Freigabe-Katalog; GitHub ist dafür nicht nötig.</p>
+              {{ apply_form(previous, ref.input_values, 'Plan prüfen', previous_secrets, form_name='back', primary=False) }}
+            </details>
+          {% endif %}
+        </section>
+      {% endif %}
+    {% endif %}
+
+    {% if not broken %}
+    <section>
+      <h2>Freigaben</h2>
+      {% for version, tag, date, previous in release_rows %}
+        <div class="file-row"><span><code>{{ version }}</code> · Tag <code>{{ tag }}</code> · {{ date|local_time if date else '—' }}</span><a href="/packages/{{ package.id }}/release-diff?old={{ previous }}&new={{ version }}">{% if previous %}Diff {{ previous }} → {{ version }}{% else %}Erstfreigabe ansehen{% endif %}</a></div>
+      {% else %}
+        <p>Noch keine Freigaben.</p>
+      {% endfor %}
+      {% if releases|length > 2 %}
+        <form class="inline" method="get" action="/packages/{{ package.id }}/release-diff" style="margin-top:.6rem">
+          <label>Von<select name="old">{% for version, tag in releases %}<option>{{ version }}</option>{% endfor %}</select></label>
+          <label>Nach<select name="new">{% for version, tag in releases %}<option {% if loop.last %}selected{% endif %}>{{ version }}</option>{% endfor %}</select></label><button class="secondary">Vergleichen</button></form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if ref and installed_package %}
+      <section>
+        <h2>Schutz &amp; Wartung</h2>
+        <div class="inline">
+          <form method="post" action="/internal-snapshots/{{ package.id }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Sicherheitspunkt erstellen</button></form>
+          {% if has_backup %}
+            <form method="post" action="/module-backups/{{ package.id }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">App-Export</button></form>
+          {% endif %}
+          {% if has_export %}
+            <form method="post" action="/secrets/export/{{ package.id }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Secrets rückholen</button></form>
+          {% endif %}
+        </div>
+      </section>
+      {% if installed_package.kind == 'app' %}
+        <section class="danger-zone">
+          <h2>Gefahrenzone</h2>
+          <p>Entfernen löscht Laufzeitintegration und deklarierte persistente Daten. Bei Packages mit Daten bleiben die Secrets für die Wiederherstellung im Projekt.</p>
+          <form method="post" action="/target/{{ package.id }}/plan/remove">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="danger">Entfernen planen</button></form>
+        </section>
+      {% endif %}
+    {% endif %}
+{% endblock %}

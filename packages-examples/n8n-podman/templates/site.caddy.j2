@@ -1,0 +1,20 @@
+# Managed by VPSmith package n8n-podman.
+https://{{ hostname }} {
+{% if tls_mode == 'internal' %}
+    tls internal
+{% endif %}
+{% if public_paths %}
+    # Only these exact webhook paths skip the login.
+    @webhook path {{ public_paths | join(' ') }}
+    handle @webhook {
+        reverse_proxy n8n-podman:5678
+    }
+{% endif %}
+    handle {
+        forward_auth authelia:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+        }
+        reverse_proxy n8n-podman:5678
+    }
+}

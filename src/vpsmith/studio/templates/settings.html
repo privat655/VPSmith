@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% from "_macros.html" import station_list, form_errors, text_field, check with context %}
+{% block title %}Einstellungen{% endblock %}
+{% block content %}
+  <h1>Einstellungen</h1>
+  <section>
+    <h2>Projekt</h2>
+    <p><strong>{{ open_project.name }}</strong>: Inhalte sind passwortverschlüsselt. Ohne Passwort oder eine exportierte Projektdatei ist das Projekt nicht wiederherstellbar. Nur ein verbundenes GitHub-Repo bewahrt den Package-Code zusätzlich auf.</p>
+    <details {% if form_error and form_error.form == 'password' %}open{% endif %}>
+      <summary>Projekt-Passwort ändern</summary>
+      <form method="post" action="/project/password">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('password') }}
+        {{ text_field('password', 'Bisheriges Projekt-Passwort', 'current_password', type='password', attrs='required maxlength="1024" autocomplete="current-password"') }}
+        {{ text_field('password', 'Neues Projekt-Passwort', 'new_password', type='password', hint='12 bis 1024 Zeichen.', attrs='required minlength="12" maxlength="1024" autocomplete="new-password"') }}
+        {{ text_field('password', 'Neues Passwort wiederholen', 'new_password_confirm', type='password', attrs='required minlength="12" maxlength="1024" autocomplete="new-password"') }}
+        {{ check('old_copies', 'Ältere Projektdateien (Exporte, Kopien unter replaced/ und pre-update/ und außerhalb dieser Station) öffnen weiterhin mit dem alten Passwort. Sie enthalten auch denselben Schlüssel zu den Sicherheitspunkten; nach einem Leck erneuere deshalb auch den SSH-Schlüssel und die Secrets.', consequence=True, required=True, form_name='password') }}
+        <button class="secondary">Passwort ändern</button></form>
+    </details>
+  </section>
+  {% if state.source and state.source.kind == 'github' %}
+    <section>
+      <h2>GitHub</h2>
+      <p><strong>{{ state.source.username }}/{{ state.source.repository }}</strong> (privat, Schreibzugriff geprüft). Änderungen holst du unter <a href="/packages">Packages</a>.</p>
+      <form method="post" action="/project/pat">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('pat') }}
+        {{ text_field('pat', 'Neue Fine-grained PAT (Contents: read/write)', 'pat', type='password', attrs='required autocomplete="new-password"') }}
+        <button class="secondary">PAT ersetzen</button></form>
+      <details {% if form_error and form_error.form == 'reconnect' %}open{% endif %}>
+        <summary class="danger">Repo neu verbinden: Arbeitskopie wird neu geklont</summary>
+        <p>Commits ohne Push gehen verloren. Aktivitäten und Secrets bleiben. Alle installierten Freigabe-Tags müssen im neuen privaten Repo vorhanden sein; Studio prüft das vor dem Wechsel.</p>
+        <form method="post" action="/project/github/reconnect">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {{ form_errors('reconnect') }}
+          {{ text_field('reconnect', 'GitHub-Benutzer', 'username', attrs='required') }}
+          {{ text_field('reconnect', 'Repository', 'repository', attrs='required') }}
+          {{ text_field('reconnect', 'PAT', 'pat', type='password', attrs='required autocomplete="new-password"') }}
+          {{ check('confirm', 'Ich habe verstanden: Die Arbeitskopie wird neu geklont, Commits ohne Push gehen verloren.', consequence=True, required=True, form_name='reconnect') }}
+          <button class="danger">Neu verbinden</button></form>
+      </details>
+    </section>
+  {% elif state.source and state.source.kind == 'local' %}
+    <section>
+      <h2>Lokales Git</h2>
+      <p>Das Git-Repository liegt vollständig im verschlüsselten Projekt. Es hat kein <code>origin</code>. Commits, Historie und Freigaben sichert nur die exportierte Projektdatei.</p>
+    </section>
+  {% else %}
+    <section>
+      <h2>Package-Quelle</h2>
+      <p>Nicht eingerichtet. <a href="/setup">Einrichtung öffnen</a></p>
+    </section>
+  {% endif %}
+  {% if state.target %}
+    <section>
+      <h2>Ziel-VPS</h2>
+      <p><strong>{{ state.target.host }}</strong> · Port {{ state.target.port }} · Benutzer {{ state.target.user }} · Bootstrap: {{ 'geprüft' if state.target.bootstrap_complete else 'offen' }}</p>
+      <p>Host-Key-Fingerabdruck: <code>{{ fingerprint or 'noch keine Verbindung' }}</code><br><small>Vergleiche ihn bei Verdacht auf einen Wechsel mit der Provider-Konsole.</small></p>
+      <div class="inline">
+        <form method="post" action="/target/test">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Verbindungstest</button></form>
+        <form method="post" action="/target/host-key-reset/plan">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">Host-Key-Reset planen</button></form>
+        {% if state.target.bootstrap_complete %}<form method="post" action="/target/ssh-key/plan">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="secondary">SSH-Schlüssel erneuern planen</button></form>{% endif %}
+        {% if not state.target.bootstrap_complete %}<a class="button secondary" href="/setup">Verbindung korrigieren</a>{% endif %}
+      </div>
+      {% if state.target.bootstrap_complete %}
+        <details {% if form_error and form_error.form == 'retarget' %}open{% endif %}>
+          <summary class="danger">Ziel neu setzen: neuer Server oder neue Verbindung</summary>
+          <p>Für einen Neuaufbau nach dem Verlust des VPS oder einen Umzug. Packages, Eingaben, Secrets, SSH-Schlüssel und Repository bleiben, die Sicherheitspunkte spielst du danach zurück. Bekommt derselbe Server nur eine neue Adresse, einen neuen SSH-Port oder Benutzer, wähle „Gleicher Server“: Dann baut Studio nichts neu auf. Studio zeigt vorher einen Plan.</p>
+          <form method="post" action="/target/retarget/plan">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            {{ form_errors('retarget') }}
+            <div role="radiogroup" aria-label="Was hat sich geändert?">
+              <label class="check"><input type="radio" name="change" value="new-server" {% if form.get('change') != 'same-server' %}checked{% endif %}><span>Neuer Server: Verlust oder Umzug, Neuaufbau mit Cloud-init und Sicherheitspunkten</span></label>
+              <label class="check"><input type="radio" name="change" value="same-server" {% if form.get('change') == 'same-server' %}checked{% endif %}><span>Gleicher Server, neue Verbindung: neue IP, DNS-Name, SSH-Port oder Benutzer</span></label>
+            </div>
+            <div class="form-grid">
+              {{ text_field('retarget', 'Neuer Host / neue IP', 'host', attrs='required') }}
+              {{ text_field('retarget', 'SSH-Port', 'ssh_port', state.target.port, type='number', attrs='min="1" max="65535" required') }}
+              {{ text_field('retarget', 'SSH-Benutzer', 'ssh_user', state.target.user, attrs='required') }}
+            </div>
+            <button class="danger">Plan prüfen</button></form>
+        </details>
+      {% endif %}
+      <p><small>Ein Projekt verwaltet genau ein Ziel.</small></p>
+    </section>
+  {% else %}
+    <section>
+      <h2>Ziel-VPS</h2>
+      <p>Nicht eingerichtet. <a href="/setup">Einrichtung öffnen</a></p>
+    </section>
+  {% endif %}
+  <section>
+    <h2>Einrichtungsstand</h2>
+    {{ station_list(stations) }}
+  </section>
+{% endblock %}

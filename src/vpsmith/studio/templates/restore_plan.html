@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "_macros.html" import diff_review with context %}
+{% block title %}Restore planen{% endblock %}
+{% block head %}{% if diff %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endif %}{% endblock %}
+{% block content %}
+  <p class="eyebrow">Plan</p>
+  <h1>Sicherheitspunkt wiederherstellen <small>{{ info.package_id }} {{ info.package_version }}</small></h1>
+  {% if blocked %}
+    <section class="notice danger" role="alert"><strong>Restore blockiert.</strong> {{ blocked }}</section>
+  {% endif %}
+  <section>
+    <h2>Was ändert sich?</h2>
+    <table>
+      <tbody>
+        <tr><th>Package</th><td><code>{{ info.package_id }}</code>{% if installed %}, installiert: {{ installed.version }}{% endif %}</td></tr>
+        <tr><th>Wiederherzustellende Freigabe</th><td><code>{{ info.release_tag }}</code> ({{ info.package_version }})</td></tr>
+        {% if input_changes %}
+          <tr>
+            <th>Eingaben</th>
+            <td>
+              {% for label, old, new in input_changes %}
+                <div>{{ label }}: {{ old }} → <strong>{{ new }}</strong></div>
+              {% endfor %}
+              <small>Der Restore setzt Daten, Freigabe und Eingaben auf den Stand des Sicherheitspunkts. Die heutigen Werte wendest du danach mit „Konfiguration ändern“ wieder an.</small>
+            </td>
+          </tr>
+        {% endif %}
+        <tr><th>Sicherheitspunkt</th><td>{{ info.created_at|local_time }} · {{ info.size_bytes|filesizeformat }} · {{ 'vor Update' if info.cause == 'update' else 'manuell' }}</td></tr>
+        <tr><th>Ablauf</th><td><ol class="steps">
+          <li>Dienst von <code>{{ info.package_id }}</code> stoppen (falls laufend)</li>
+          {% if save_current %}<li>Aktuellen Stand als neuen Sicherheitspunkt sichern</li>{% endif %}
+          {% if affected_paths %}<li>Vollständig löschen: {% for path in affected_paths %}<code>{{ path }}</code>{% if path not in info.persistent_paths %} <strong>(ohne Ersatz aus dem Sicherheitspunkt)</strong>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}. Danach die enthaltenen Pfade wiederherstellen. Kein Merge.</li>{% endif %}
+          <li>Freigabe {{ info.package_version }} mit den Eingaben des Sicherheitspunkts erneut anwenden und prüfen</li>
+        </ol></td></tr>
+        <tr><th>Ausfallzeit</th><td>Dauer von Stop, {% if save_current %}Sichern, {% endif %}Restore, Anwenden und Prüfung.</td></tr>
+        <tr><th>Rückweg</th><td>{% if blocked %}—{% elif save_current %}Der Sicherheitspunkt des aktuellen Stands, den dieser Restore vor dem Ersetzen anlegt; die Aufbewahrung behält dabei den hier gewählten.{% elif rebuilding %}Keiner nötig: Auf dem neuen Ziel liegen noch keine Daten dieses Packages, die der Restore ersetzen würde.{% else %}Keiner nötig: Die installierte Freigabe hat keine persistenten Pfade, die der Restore ersetzen würde.{% endif %}</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <div class="inline">
+    {% if not blocked %}
+      <form method="post" action="/internal-snapshots/restore/confirm">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="plan_token" value="{{ plan_token }}">
+        <input type="hidden" name="confirmed" value="yes"><button class="danger primary">Replace-Restore bestätigen</button></form>
+    {% endif %}
+    <a href="/project-backups">Abbrechen</a>
+  </div>
+  {% if other_release %}
+    <h2>Code-Diff gegenüber dem installierten Stand {{ installed.version }}</h2>
+    {% if diff is none %}
+      <p>Der Code-Diff ist nicht verfügbar, weil ein Freigabe-Tag lokal fehlt. Der Restore prüft die Freigabe trotzdem gegen den Katalog.</p>
+    {% else %}
+      {% call diff_review(diff, 'Keine Dateiänderungen gegenüber dem installierten Stand.') %}{% endcall %}
+    {% endif %}
+  {% endif %}
+{% endblock %}
+{% block scripts %}{% if diff %}<script src="/static/vendor/diff2html.min.js"></script>{% endif %}{% endblock %}

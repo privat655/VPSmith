@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# Managed by VPSmith (deploy/vpsmith)
+# VPSmith Studio on the administrator's Ubuntu 26.04 station, started only on demand: one plain user
+# process from a private Python environment. A source checkout runs `install` and `update`; every other
+# command belongs to the installed command ~/.local/bin/vpsmith, which pins the settings below and runs
+# this script from the active version.
+set -euo pipefail
+
+if [[ -z ${pinned:-} ]]; then
+    port=${VPSMITH_PORT:-8080}
+    bin=$HOME/.local/bin/vpsmith
+    data=${XDG_DATA_HOME:-$HOME/.local/share}/vpsmith
+    app=${XDG_DATA_HOME:-$HOME/.local/share}/vpsmith-app
+    logs=${XDG_STATE_HOME:-$HOME/.local/state}/vpsmith
+    desktop_file=${XDG_DATA_HOME:-$HOME/.local/share}/applications/vpsmith.desktop
+    # An update keeps the settings pinned at install, whatever the caller's environment says.
+    if [[ ${1:-} == update && -f $bin ]] && grep -qxF "# Managed by VPSmith (deploy/vpsmith)" "$bin"; then
+        eval "$(grep -E '^declare -- (port|bin|data|app|logs|desktop_file)=' "$bin")"
+    fi
+fi
+
+readonly mark="# Managed by VPSmith (deploy/vpsmith)"
+# Studio's own browser host (loopback): cookies are not port-bound, a dedicated host keeps the access
+# cookie away from other services on 127.0.0.1.
+readonly studio_url=http://vpsmith.localhost:$port
+readonly packages="python3-venv git openssh-client age tar zstd bsdutils gh ca-certificates"
+readonly tools="ansible-playbook ansible-doc ssh ssh-keygen git gh age age-keygen script tar zstd"
+# Without a user runtime directory a private one under $logs, never /tmp.
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then runtime=$XDG_RUNTIME_DIR/vpsmith; else runtime=$logs/run; fi
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+dev=0
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'vpsmith: %s\n' "$*" >&2; exit 1; }
+managed() { [[ -f $1 ]] && grep -qxF "$mark" "$1"; }
+installed() { [[ -n ${pinned:-} ]]; } # only the installed command runs with pinned settings
+unsealed() { [[ ! -d $data/open ]] || find "$data/open" -mindepth 1 -maxdepth 1 -printf '%f\n'; }
+claim() { [[ ! -e $1 && ! -L $1 ]] || managed "$1" || die "$1 exists and was not created by VPSmith; nothing changed."; }
+require_installed() { installed || die "VPSmith is not installed (run deploy/vpsmith install from a checkout)."; }
+version_of() { cat "$1/VERSION" 2>/dev/null || echo unknown; }
+
+# The checkout only installs and updates; it hands every other command to the installed version.
+if [[ -z ${pinned:-} && ${1:-} != install && ${1:-} != update ]] && managed "$bin"; then
+    exec "$bin" "$@"
+fi
+
+write_managed() { # path, content: write beside and rename, so a file is complete or absent
+    install -d -m 0700 "$(dirname "$1")"
+    printf '%s\n%s' "$mark" "$2" >"$1.new"
+    mv "$1.new" "$1"
+}
+
+ensure_packages() {
+    local missing=() package
+    for package in "$@"; do
+        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
+    done
+    ((${#missing[@]} == 0)) && return
+    say "Installing system packages with sudo: ${missing[*]}"
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "${missing[@]}"
+}
+
+lock_data() { # no Studio can start while projects are copied or exchanged
+    install -d -m 0700 "$data"
+    exec 9<>"$data/studio.lock"
+    flock -n 9 || die "another Studio process still uses $data; stop it first."
+}
+
+# --- versions: $app/versions/<id>, $app/current and $app/previous point at one ----------------
+
+checkout_version() { # a release is a clean checkout whose HEAD carries the tag v<pyproject version>
+    local declared
+    declared=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$src/pyproject.toml")
+    [[ -n $declared ]] || die "$src/pyproject.toml declares no version."
+    if ((dev)); then
+        version=$declared+dev.$(git -C "$src" describe --always --dirty 2>/dev/null || echo unknown)
+        return
+    fi
+    [[ -z $(git -C "$src" status --porcelain 2>/dev/null) ]] ||
+        die "$src has uncommitted changes; releases install from a clean checkout (development builds: --dev)."
+    git -C "$src" tag --points-at HEAD 2>/dev/null | grep -qxF "v$declared" ||
+        die "HEAD of $src is not tagged v$declared; check out a release tag (development builds: --dev)."
+    version=$declared
+}
+
+in_version() { # dir, tool, args: run a tool of that version with its own Ansible home and collections
+    local dir=$1 tool=$2
+    shift 2
+    ANSIBLE_HOME=$dir/ansible ANSIBLE_COLLECTIONS_PATH=$dir/collections "$dir/venv/bin/$tool" "$@"
+}
+
+build_version() { # sets id; venvs and editable installs keep absolute paths, so each version is built in place
+    install -d -m 0700 "$app/versions"
+    local dir tool
+    dir=$(mktemp -d "$app/versions/$version.XXXXXX")
+    id=${dir##*/}
+    say "Installing VPSmith $version into $dir ..."
+    tar -C "$src" --exclude=__pycache__ -cf - pyproject.toml constraints.txt requirements.yml src automation \
+        packages-examples deploy/vpsmith | tar -C "$dir" -xf -
+    python3 -m venv "$dir/venv"
+    "$dir/venv/bin/pip" install -q --disable-pip-version-check -c "$dir/constraints.txt" -e "$dir[station]"
+    in_version "$dir" ansible-galaxy collection install --no-deps -r "$dir/requirements.yml" -p "$dir/collections" >/dev/null
+    for tool in $tools; do
+        PATH=$dir/venv/bin:$PATH command -v "$tool" >/dev/null || die "the new version lacks $tool."
+    done
+    "$dir/venv/bin/python" -c 'import vpsmith.studio, waitress' &&
+        in_version "$dir" ansible-galaxy collection list community.general >/dev/null 2>&1 ||
+        die "self-check of $dir failed."
+    printf '%s (ansible-core %s, community.general %s)\n' "$version" \
+        "$("$dir/venv/bin/python" -c 'import importlib.metadata as m; print(m.version("ansible-core"))')" \
+        "$(sed -n 's/^ *version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$dir/requirements.yml")" >"$dir/VERSION"
+}
+
+point() { # name, id: switch $app/<name> to a version in one rename
+    ln -sfn "versions/$2" "$app/$1.new"
+    mv -T "$app/$1.new" "$app/$1"
+}
+
+prune_versions() { # keeps the active and the previous version
+    local keep dir
+    keep=" $(readlink "$app/current") $(readlink "$app/previous" 2>/dev/null || true) "
+    for dir in "$app"/versions/*; do
+        [[ $keep == *" versions/${dir##*/} "* ]] || rm -rf "$dir"
+    done
+}
+
+write_launcher() { # the installed command: settings pinned now, then the script of the active version
+    install -d -m 0700 "$(dirname "$bin")"
+    {
+        printf '#!/usr/bin/env bash\n%s\n' "$mark"
+        printf '# VPSmith: settings pinned at install, then the command script of the active version.\n'
+        printf 'pinned=1\n'
+        declare -p port bin data app logs desktop_file
+        printf '%s\n' '[[ -f $app/current/deploy/vpsmith ]] || { echo "vpsmith: no active version in $app; run deploy/vpsmith update from a checkout." >&2; exit 1; }'
+        printf '%s\n' 'source "$app/current/deploy/vpsmith" "$@"'
+    } >"$bin.new"
+    chmod 0755 "$bin.new" && mv "$bin.new" "$bin"
+}
+
+save_projects() { # the encrypted containers before an update: the way back for rollback (no password needed)
+    rm -rf "$data/pre-update.new"
+    install -d -m 0700 "$data/pre-update.new"
+    if [[ -d $data/projects ]]; then
+        cp -a "$data/projects" "$data/pre-update.new/projects"
+    else
+        install -d -m 0700 "$data/pre-update.new/projects"
+    fi
+    printf '%s\n' "$1" >"$data/pre-update.new/version"
+    rm -rf "$data/pre-update"
+    mv "$data/pre-update.new" "$data/pre-update"
+}
+
+# --- the Studio process: one plain user process in a session of its own ----------------------
+
+studio_pid() { # the recorded process, only if it is older than its PID file: PIDs are reused after a crash
+    local pid age started
+    [[ -s $runtime/pid ]] && pid=$(<"$runtime/pid") && [[ $pid =~ ^[0-9]+$ ]] || return 1
+    age=$(($(date +%s) - $(stat -c %Y "$runtime/pid")))
+    started=$(ps -o etimes= -p "$pid") && ((started >= age - 2)) && printf '%s\n' "$pid"
+}
+active() { studio_pid >/dev/null; }
+
+answers() { # Studio answers HTTP (403 without the access cookie); bash needs no extra client
+    (
+        exec 3<>"/dev/tcp/127.0.0.1/$port" &&
+            printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+            read -r -t 2 line <&3 && [[ $line == HTTP/* ]]
+    ) 2>/dev/null
+}
+
+studio_start() { # dir: the resolved active version
+    install -d -m 0700 "$logs" "$runtime"
+    rm -f "$runtime/access" "$runtime/ticket"
+    ! answers || die "port $port is already in use; set VPSMITH_PORT and reinstall, or stop the other server."
+    # A session of its own: closing the terminal does not stop Studio; `vpsmith stop` does.
+    PATH=$1/venv/bin:$PATH ANSIBLE_HOME=$1/ansible ANSIBLE_COLLECTIONS_PATH=$1/collections \
+        VPSMITH_DATA_DIR=$data VPSMITH_PORT=$port VPSMITH_ACCESS_FILE=$runtime/access \
+        setsid "$1/venv/bin/python" -m vpsmith </dev/null >>"$logs/studio.log" 2>&1 &
+    printf '%s\n' "$!" >"$runtime/pid"
+}
+
+stop_studio() { # true only when Studio is stopped and every project is sealed
+    local pid left
+    if pid=$(studio_pid); then
+        say "Stopping Studio: waits for a running target operation, then seals the open project ..."
+        kill -TERM "$pid"
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done # as long as the operation and seal take
+        rm -f "$runtime/pid"
+    fi
+    left=$(unsealed)
+    [[ -z $left ]] && return
+    say "NOT SEALED: ${left//$'\n'/ } -- the workspace is kept in $data/open."
+    say "The next Studio start offers to reseal it (project password) or to discard it."
+    return 1
+}
+
+start_ticket() { # the browser's command line is readable by every local user: a single-use ticket that Studio
+    # accepts only from its own user, never the key
+    local ticket
+    ticket=$(head -c 24 /dev/urandom | base64 | tr '+/' '-_')
+    (umask 077 && printf '%s\n' "$ticket" >"$runtime/ticket.new") && mv "$runtime/ticket.new" "$runtime/ticket"
+    printf '%s' "$ticket"
+}
+
+# --- commands --------------------------------------------------------------------------------
+
+check_host() {
+    [[ $(id -u) -ne 0 ]] || die "run as your normal user; install asks for sudo itself."
+    # shellcheck source=/dev/null
+    . /etc/os-release
+    [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 26.04 ]] || die "supported station: Ubuntu 26.04 LTS (found ${PRETTY_NAME:-unknown})."
+    [[ $(dpkg --print-architecture) == amd64 ]] || die "supported architecture: amd64."
+    [[ $data != *[[:space:]]* ]] || die "data directory must not contain whitespace: $data"
+    [[ -f $src/pyproject.toml && -d $src/src/vpsmith ]] || die "install and update run from a VPSmith source checkout."
+}
+
+cmd_install() {
+    if installed || managed "$bin"; then
+        say "VPSmith is already installed; nothing changed. Update it with deploy/vpsmith update from a checkout."
+        return
+    fi
+    check_host
+    checkout_version
+    claim "$bin"
+    claim "$desktop_file"
+    [[ ! -e $app ]] || managed "$app/MANAGED" || die "$app exists and was not created by VPSmith; nothing changed."
+    ensure_packages $packages
+    write_managed "$app/MANAGED" "" # ownership first, so an interrupted install stays removable
+    build_version
+    point current "$id"
+    prune_versions
+    install -d -m 0700 "$data" "$logs"
+    write_managed "$desktop_file" "[Desktop Entry]
+Type=Application
+Name=VPSmith Studio
+Exec=$bin start
+Terminal=false
+Actions=stop;
+
+[Desktop Action stop]
+Name=Stop VPSmith Studio
+Exec=$bin stop
+"
+    write_launcher # last: its presence marks a complete installation
+    say "Installed VPSmith $version. Start Studio with: $bin start"
+}
+
+cmd_update() {
+    installed && die "update runs from a checkout of the new version: <checkout>/deploy/vpsmith update"
+    managed "$bin" || die "VPSmith is not installed; run deploy/vpsmith install."
+    ! grep -q '^declare -- mode="container"' "$bin" ||
+        die "the container runtime is no longer supported; run 'vpsmith uninstall' (keeps all data), then deploy/vpsmith install."
+    managed "$app/MANAGED" || die "$app was not created by VPSmith; nothing changed."
+    check_host
+    checkout_version
+    ensure_packages $packages
+    local before=legacy running=0
+    [[ ! -L $app/current ]] || before=$(readlink "$app/current")
+    before=${before#versions/}
+    build_version # beside the running Studio
+    if active; then running=1; fi
+    if ! "$bin" stop; then
+        rm -rf "$app/versions/$id"
+        die "update cancelled before switching; the installed version stays active. Start Studio, reseal the project, then update again."
+    fi
+    lock_data
+    save_projects "$before"
+    if [[ $before == legacy ]]; then # an unversioned install before 1.0.0: replaced, it offers no rollback
+        local entry
+        for entry in "$app"/*; do
+            case ${entry##*/} in MANAGED | versions | current | previous) ;; *) rm -rf "$entry" ;; esac
+        done
+    else
+        point previous "$before"
+    fi
+    point current "$id"
+    prune_versions
+    write_launcher
+    exec 9>&-
+    say "Updated to VPSmith $version; the projects as they were before are kept in $data/pre-update."
+    if ((running)); then "$bin" start; else say "Start Studio with: $bin start"; fi
+}
+
+cmd_rollback() {
+    require_installed
+    local previous running=0
+    previous=$(readlink "$app/previous" 2>/dev/null) || previous=
+    previous=${previous#versions/}
+    [[ -n $previous && -d $app/versions/$previous && -d $data/pre-update/projects &&
+        $(cat "$data/pre-update/version" 2>/dev/null) == "$previous" ]] ||
+        die "no rollback available: there is no previous version together with its pre-update copy."
+    if [[ ${1:-} != --discard-changes-since-update ]]; then
+        say "rollback returns to $(version_of "$app/versions/$previous") and restores the projects as they were before the update."
+        say "Every change since the update is set aside in $data/pre-update/discarded and no longer used."
+        die "to proceed run: vpsmith rollback --discard-changes-since-update"
+    fi
+    if active; then running=1; fi
+    stop_studio || die "rollback cancelled: a workspace is unsealed. Start Studio, reseal it, then roll back again."
+    lock_data
+    rm -rf "$data/pre-update/discarded"
+    [[ ! -d $data/projects ]] || mv "$data/projects" "$data/pre-update/discarded"
+    mv "$data/pre-update/projects" "$data/projects"
+    rm -f "$data/pre-update/version"
+    point current "$previous"
+    rm -f "$app/previous"
+    exec 9>&-
+    say "Rolled back to VPSmith $(version_of "$app/current"); the projects are as they were before the update."
+    if ((running)); then "$bin" start; fi
+}
+
+cmd_start() {
+    require_installed
+    # A station that is itself a container loses system packages when it is recreated.
+    ensure_packages $packages
+    local dir waited=0
+    dir=$(readlink -f "$app/current")
+    "$dir/venv/bin/python" -c 'import vpsmith.studio, waitress' 2>/dev/null ||
+        die "the installed Studio in $dir does not run (for example after a Python change); reinstall it with deploy/vpsmith update from a checkout."
+    active || studio_start "$dir"
+    # The link appears only after Studio bound its port; another server on the port never counts.
+    until [[ -s $runtime/access ]] && answers; do
+        active || die "Studio stopped during startup; see: vpsmith logs"
+        ((waited++ < 600)) || die "Studio did not become ready; see: vpsmith logs"
+        sleep 0.1
+    done
+    say "VPSmith Studio: $studio_url$(<"$runtime/access")"
+    if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v xdg-open >/dev/null; then
+        xdg-open "$studio_url/?access=$(start_ticket)" >/dev/null 2>&1 &
+    fi
+}
+
+cmd_stop() {
+    require_installed
+    stop_studio || exit 1
+    say "Studio is stopped; all projects are sealed."
+}
+
+cmd_status() {
+    if ! installed; then
+        say "installed: no"
+        [[ -d $data ]] && say "data:      $data (kept)"
+        return 0
+    fi
+    say "installed: $(version_of "$app/current")"
+    if active; then
+        say "running:   yes"
+        [[ -s $runtime/access ]] && say "url:       $studio_url$(<"$runtime/access")"
+    else
+        say "running:   no"
+    fi
+    say "data:      $data"
+    if [[ -L $app/previous && -d $data/pre-update/projects ]]; then
+        say "rollback:  to $(version_of "$app/previous") (vpsmith rollback --discard-changes-since-update)"
+    fi
+    active && return 0
+    local left
+    left=$(unsealed)
+    [[ -z $left ]] || say "unsealed:  ${left//$'\n'/ } (start Studio to reseal or discard)"
+}
+
+remove_application() { # every step is idempotent; the launcher goes last so a failure can be retried
+    [[ ! -d $app ]] || managed "$app/MANAGED" || die "$app was not created by VPSmith; nothing removed."
+    rm -rf "$app" "$logs"
+    managed "$desktop_file" && rm -f "$desktop_file"
+    rm -rf "$runtime"
+    managed "$bin" && rm -f "$bin"
+    return 0
+}
+
+cmd_uninstall() {
+    if ! installed; then
+        say "VPSmith is not installed; nothing to remove."
+        return 0
+    fi
+    stop_studio || say "Unsealed workspaces stay in the kept data; a reinstalled Studio offers to reseal them."
+    remove_application
+    say "VPSmith is removed. Kept: project data in $data; the shared system packages."
+}
+
+cmd_purge() {
+    [[ ${1:-} == --delete-all-data ]] ||
+        die "purge deletes every project, key, secret and local backup. Run: vpsmith purge --delete-all-data"
+    if installed; then
+        stop_studio || say "Deleting them as well, as --delete-all-data requests."
+    fi
+    if [[ -e $data || -L $data ]]; then
+        [[ -d $data && ! -L $data ]] || die "$data is not a plain directory; nothing deleted."
+        # Hold the data lock until the delete is done: no Studio can start between check and delete.
+        lock_data
+    fi
+    if installed; then remove_application; fi
+    [[ ! -d $data ]] || rm -rf -- "$data"
+    exec 9>&-
+    say "VPSmith and its data in $data are deleted."
+    say "Not covered: B2/B3 downloads elsewhere, system or disk backups, GitHub repositories and PATs,"
+    say "and keys or services on managed VPS. Deleting files is no secure physical erasure."
+}
+
+usage() {
+    cat <<EOF
+usage: vpsmith install [--dev] | update [--dev] | start | stop | restart | status | logs
+               | rollback --discard-changes-since-update | uninstall | purge --delete-all-data
+  install    install Studio from a clean checkout of a release tag (asks for sudo for missing packages);
+             --dev installs the checkout as it is
+  update     run from a checkout of the new version: installs it beside the current one, stops and
+             seals Studio, keeps a copy of all projects, switches over and starts again
+  rollback   return to the previous version and restore the projects as they were before the update
+  start      start Studio on demand and open the access link in the browser
+  stop       wait for running operations, seal the project, stop
+  uninstall  remove Studio; keep all project data
+  purge      remove Studio and delete all VPSmith data (requires --delete-all-data)
+EOF
+}
+
+case ${1:-} in
+install | update)
+    [[ ${2:-} != --dev ]] || dev=1
+    [[ $# -le 1 || $dev == 1 ]] || { usage >&2 && exit 2; }
+    "cmd_$1"
+    ;;
+start) cmd_start ;;
+stop) cmd_stop ;;
+restart) cmd_stop && cmd_start ;;
+status) cmd_status ;;
+logs) require_installed && shift && exec tail -n 200 "$@" -- "$logs/studio.log" ;;
+rollback) shift && cmd_rollback "$@" ;;
+uninstall) cmd_uninstall ;;
+purge) shift && cmd_purge "$@" ;;
+-h | --help | help) usage ;;
+*) usage >&2 && exit 2 ;;
+esac
