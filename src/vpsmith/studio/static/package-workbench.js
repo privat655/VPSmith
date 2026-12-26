@@ -5,13 +5,13 @@
   const form = document.getElementById("editor-form"), status = document.getElementById("editor-status"), discard = document.getElementById("discard-edit"), save = document.getElementById("save-edit");
   const historyToggle = document.getElementById("history-toggle"), historyPanel = document.getElementById("history-panel"), historySelect = document.getElementById("history-select"), compare = document.getElementById("compare-revision");
   const editorPane = document.getElementById("editor-pane"), revisionPane = document.getElementById("revision-pane"), diffTarget = document.getElementById("file-diff"), deleteForm = document.getElementById("delete-file-form");
-  const releasePlan = document.getElementById("release-plan"), syncForm = document.getElementById("sync-form"), splitter = document.getElementById("workbench-splitter");
+  const releasePlan = document.getElementById("release-plan"), releaseForm = document.getElementById("release-form"), syncForm = document.getElementById("sync-form"), splitter = document.getElementById("workbench-splitter");
   const mobile = window.matchMedia("(max-width:56rem)"), desktop = window.matchMedia("(min-width:56.01rem)");
   const storageKey = "vpsmith.workbench.treeWidth", keySteps = { ArrowLeft: -16, ArrowRight: 16, Home: -Infinity, End: Infinity };
-  const minTreeWidth = 220, minEditorWidth = 520, splitterWidth = 9; // in px, as in `studio.css`
+  const minTreeWidth = 180, minEditorWidth = 480, splitterWidth = 9; // in px, as in `studio.css`
   let cm, currentFile, savedContent, dirty = false, allowUnload = false, fileRequest = 0, modules = null;
   let historyRequest = 0, historyFile = "", compared = null, rawDiff = "";
-  let files, treeWidth = 300, drag = null;
+  let files, treeWidth = 240, drag = null;
 
   const fileUrl = (path, params = {}) => {
     const encoded = path.split("/").map(encodeURIComponent).join("/"), query = new URLSearchParams(params).toString();
@@ -20,7 +20,7 @@
   const getJson = async (url, options) => {
     const response = await fetch(url, options);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(data.error || "Anfrage fehlgeschlagen"), { behind: Boolean(data.behind), saved: Boolean(data.saved) });
+    if (!response.ok) throw Object.assign(new Error(data.error || _("Die Anfrage ist fehlgeschlagen.")), { behind: Boolean(data.behind), saved: Boolean(data.saved) });
     return data;
   };
   const setStatus = (message, kind = "") => { status.className = kind; status.textContent = message; };
@@ -29,7 +29,7 @@
   const syncDirty = () => {
     dirty = cm.getValue() !== savedContent;
     discard.disabled = !dirty;
-    if (releasePlan) { releasePlan.disabled = dirty; releasePlan.title = dirty ? "Speichere zuerst die Änderungen." : ""; }
+    if (releasePlan) releasePlan.textContent = dirty ? _("Speichern und ansehen") : _("Änderung ansehen");
     if (syncForm && dirty) syncForm.hidden = true;
   };
   const showEditor = () => { editorPane.hidden = false; revisionPane.hidden = true; refreshLater(); };
@@ -39,7 +39,7 @@
     showEditor();
   };
   const updateControls = link => {
-    document.getElementById("editor-file").textContent = currentFile || "Datei auswählen";
+    document.getElementById("editor-file").textContent = currentFile || _("Datei auswählen");
     form.action = currentFile ? fileUrl(currentFile) : "";
     save.disabled = historyToggle.disabled = !currentFile;
     deleteForm.hidden = !currentFile || link?.dataset.deletable !== "1";
@@ -48,13 +48,13 @@
   };
   const revisionLabel = item => {
     const date = new Date(item.committed_at);
-    const when = Number.isNaN(date.valueOf()) ? item.committed_at : date.toLocaleString("de-DE");
+    const when = Number.isNaN(date.valueOf()) ? item.committed_at : date.toLocaleString(document.documentElement.lang);
     return `${when} · ${item.commit.slice(0, 12)} · ${item.subject}`;
   };
   const renderDiff = () => {
     diffTarget.innerHTML = rawDiff.trim()
-      ? Diff2Html.html(rawDiff, { drawFileList: false, matching: "lines", outputFormat: mobile.matches ? "line-by-line" : "side-by-side" })
-      : "<p>Keine Inhaltsänderung zum aktuell gespeicherten Stand.</p>";
+      ? Diff2Html.html(rawDiff, { drawFileList: false, matching: "lines", outputFormat: mobile.matches ? "line-by-line" : "side-by-side", colorScheme: "auto" })
+      : `<p>${_("Keine Änderung.")}</p>`;
   };
 
   const warnBeforeUnload = event => {
@@ -68,26 +68,26 @@
   };
   const openFile = async (event, link) => {
     event.preventDefault();
-    if (dirty && !confirm("Ungespeicherte Änderungen verwerfen?")) return;
+    if (dirty && !confirm(_("Ungespeicherte Änderungen verwerfen?"))) return;
     const path = link.dataset.path, initial = cm.getValue(), requestId = ++fileRequest;
     try {
       const data = await getJson(fileUrl(path, { format: "json" }));
       if (requestId !== fileRequest) return;
-      if (cm.getValue() !== initial) setStatus("Dateiwechsel abgebrochen: Der Editor wurde inzwischen geändert.", "warn");
+      if (cm.getValue() !== initial) setStatus(_("Nicht gewechselt, weil du inzwischen weitergeschrieben hast."), "warn");
       else showFile(link, path, data.content);
     } catch (error) {
-      if (requestId === fileRequest) setStatus(error.message || "Datei konnte nicht geladen werden.", "danger");
+      if (requestId === fileRequest) setStatus(error.message, "danger");
     }
   };
 
   const savedMessage = data => {
-    if (data.unchanged) return "Keine Änderung zu speichern.";
-    return data.pushed ? `Gespeichert und auf GitHub gepusht (Commit ${data.commit}).` : `Mit lokalem Git gespeichert (Commit ${data.commit}).`;
+    if (data.unchanged) return _("Keine Änderung.");
+    return data.pushed ? _("Gespeichert und gepusht, Commit {commit}.", data) : _("Gespeichert, Commit {commit}.", data);
   };
   const saveErrorMessage = error => {
     if (error.behind) return error.message;
-    if (!error.saved) return `Speichern fehlgeschlagen: ${error.message}`;
-    return bench.dataset.sourceKind === "github" ? `Datei im Projekt gespeichert, GitHub-Speicherung fehlgeschlagen: ${error.message}` : `Datei im Projekt gespeichert, Git-Commit fehlgeschlagen: ${error.message}`;
+    if (!error.saved) return _("Nicht gespeichert: {error}", { error: error.message });
+    return _("Gespeichert, aber ohne Commit: {error}", { error: error.message });
   };
   const showSaved = (submitted, data) => {
     savedContent = submitted; resetHistory(); syncDirty();
@@ -98,38 +98,45 @@
     setStatus(saveErrorMessage(error), error.behind ? "warn" : "danger");
     if (syncForm && error.behind) { savedContent = submitted; syncDirty(); syncForm.hidden = false; } else syncDirty();
   };
-  const saveFile = async event => {
-    event.preventDefault();
-    if (!currentFile) return;
+  // True if the content of the editor is saved.
+  const saveFile = async () => {
+    if (!currentFile) return false;
     const file = currentFile, submitted = cm.getValue(), body = new FormData(form);
     body.set("content", submitted); body.set("format", "json"); save.disabled = true;
     try {
       const data = await getJson(fileUrl(file), { method: "POST", body });
       if (currentFile === file) showSaved(submitted, data);
+      return !dirty;
     } catch (error) {
       if (currentFile === file) showSaveError(submitted, error);
+      return false;
     } finally {
       save.disabled = !currentFile;
     }
   };
 
+  const openReview = async event => {
+    if (!dirty) return;
+    event.preventDefault();
+    if (await saveFile()) releaseForm.submit();
+  };
+
   const showHistory = (file, data, historyStatus) => {
     historyFile = file; historySelect.replaceChildren();
     const [latest, ...earlier] = data.history;
-    document.getElementById("history-current").textContent = latest ? `Aktuell gespeichert: ${revisionLabel(latest)}` : "Noch kein gespeicherter Git-Stand.";
+    document.getElementById("history-current").textContent = latest ? _("Gespeichert: {commit}", { commit: revisionLabel(latest) }) : "";
     earlier.forEach(item => historySelect.add(new Option(revisionLabel(item), item.commit)));
     historySelect.disabled = compare.disabled = !earlier.length;
-    historyStatus.textContent = earlier.length ? `${earlier.length} frühere gespeicherte Stände.` : "Noch kein früherer gespeicherter Stand.";
+    historyStatus.textContent = earlier.length ? "" : _("Noch kein früherer Stand.");
   };
   const loadHistory = async file => {
     const requestId = ++historyRequest, historyStatus = document.getElementById("history-status");
-    historyStatus.textContent = "Dateiverlauf wird geladen ...";
     try {
       const data = await getJson(fileUrl(file, { format: "json", history: "1" }));
       if (requestId !== historyRequest || file !== currentFile) return;
       showHistory(file, data, historyStatus);
     } catch (error) {
-      historyStatus.textContent = error.message || "Dateiverlauf konnte nicht geladen werden.";
+      historyStatus.textContent = error.message;
     }
     refreshLater();
   };
@@ -141,8 +148,7 @@
   };
   const showRevision = (file, data) => {
     compared = { file, commit: data.commit, content: data.content }; rawDiff = data.diff;
-    document.getElementById("revision-title").textContent = `Früherer Stand ${data.commit} → aktuell ${data.head}`;
-    document.querySelector("#revision-note small").textContent = dirty ? "Ungespeicherte Editoränderungen sind nicht Bestandteil dieses Vergleichs und bleiben erhalten." : "Vergleich mit dem letzten lokal gespeicherten Commit.";
+    document.getElementById("revision-title").textContent = `${data.commit} → ${data.head}`;
     renderDiff(); editorPane.hidden = true; revisionPane.hidden = false;
   };
   const compareRevision = async () => {
@@ -153,19 +159,18 @@
       if (requestId !== historyRequest || file !== currentFile) return;
       showRevision(file, data);
     } catch (error) {
-      document.getElementById("history-status").textContent = error.message || "Vergleich konnte nicht geladen werden.";
+      document.getElementById("history-status").textContent = error.message;
     }
   };
   const restoreRevision = () => {
     if (!compared || compared.file !== currentFile) return;
-    if (dirty && !confirm("Ungespeicherte Änderungen durch diesen früheren Stand ersetzen?")) return;
+    if (dirty && !confirm(_("Ungespeicherte Änderungen verwerfen?"))) return;
     cm.setValue(compared.content); showEditor(); syncDirty();
-    setStatus(`Stand ${compared.commit} übernommen, noch nicht gespeichert.`, "warn");
+    setStatus(_("Übernommen, aber noch nicht gespeichert."), "warn");
   };
   const confirmDelete = event => {
-    const loss = dirty ? " Ungespeicherte Editoränderungen gehen dabei verloren." : "";
-    const remote = bench.dataset.sourceKind === "github" ? " und gepusht" : "";
-    if (!confirm(`${currentFile} löschen? Die Löschung wird committet${remote}.${loss}`)) event.preventDefault(); else allowUnload = true;
+    const loss = dirty ? ` ${_("Ungespeicherte Änderungen gehen verloren.")}` : "";
+    if (!confirm(_("{file} löschen?", { file: currentFile }) + loss)) event.preventDefault(); else allowUnload = true;
   };
   const relayout = () => { if (!revisionPane.hidden) renderDiff(); cm.refresh(); };
 
@@ -177,7 +182,7 @@
     splitter.setAttribute("aria-valuenow", Math.round(treeWidth));
     splitter.setAttribute("aria-valuemax", Math.round(maximum));
     refreshLater();
-    if (store) try { localStorage.setItem(storageKey, String(Math.round(treeWidth))); } catch (_) {}
+    if (store) try { localStorage.setItem(storageKey, String(Math.round(treeWidth))); } catch {}
   };
   const startResize = event => {
     if (!desktop.matches) return;
@@ -201,7 +206,7 @@
   const fitWindow = () => { if (desktop.matches) setTreeWidth(treeWidth); else cm.refresh(); };
   const startSplitter = () => {
     files = bench.querySelector(".workbench-files");
-    try { treeWidth = Number(localStorage.getItem(storageKey)) || treeWidth; } catch (_) {}
+    try { treeWidth = Number(localStorage.getItem(storageKey)) || treeWidth; } catch {}
     setTreeWidth(treeWidth);
     splitter.addEventListener("pointerdown", startResize);
     splitter.addEventListener("pointermove", moveResize);
@@ -225,13 +230,14 @@
 
   const startWorkbench = () => {
     currentFile = bench.dataset.file;
-    cm = CodeMirror.fromTextArea(document.getElementById("source"), { mode: "yaml", lineNumbers: true, lineWrapping: true, indentUnit: 2, screenReaderLabel: `Inhalt von ${bench.dataset.file || "Datei"}`, extraKeys: { "Ctrl-Space": complete, "Ctrl-S": submitForm, "Cmd-S": submitForm } });
+    cm = CodeMirror.fromTextArea(document.getElementById("source"), { mode: "yaml", lineNumbers: true, lineWrapping: true, indentUnit: 2, screenReaderLabel: _("Inhalt der Datei"), extraKeys: { "Ctrl-Space": complete, "Ctrl-S": submitForm, "Cmd-S": submitForm } });
     savedContent = cm.getValue();
     cm.on("change", syncDirty);
     window.addEventListener("beforeunload", warnBeforeUnload);
     discard.addEventListener("click", discardChanges);
     document.querySelectorAll(".file-link").forEach(link => link.addEventListener("click", event => openFile(event, link)));
-    form.addEventListener("submit", saveFile);
+    form.addEventListener("submit", event => { event.preventDefault(); saveFile(); });
+    if (releaseForm) releaseForm.addEventListener("submit", openReview);
     historyToggle.addEventListener("click", toggleHistory);
     document.getElementById("history-close").addEventListener("click", () => { historyPanel.hidden = true; });
     compare.addEventListener("click", compareRevision);

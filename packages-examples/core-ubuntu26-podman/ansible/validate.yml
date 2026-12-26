@@ -234,5 +234,5 @@
     # VPSmith never reboots the target; a pending reboot is a warning, not a failure.
     - name: Report a pending reboot
       ansible.builtin.debug:
-        msg: "WARNING: a reboot is pending (/run/reboot-required). Reboot the VPS when convenient, then run Neu prüfen."
+        msg: "WARNING: a reboot is pending (/run/reboot-required). Reboot the VPS when convenient, then check the Core again."
       when: reboot_required.stat.exists

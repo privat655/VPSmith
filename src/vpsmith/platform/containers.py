@@ -139,7 +139,7 @@ class ContainerStore:
             self._validate_password(password)
             container = self._container(name)
             if container.exists() or (self.backups_root / name).exists():
-                raise ContainerError(f"Ein Projekt namens {name} existiert bereits.")
+                raise ContainerError(f"A project named {name} already exists.")
             self._require_sealed()
             self.close()
             workspace = self.open_root / name
@@ -164,7 +164,7 @@ class ContainerStore:
             self._validate_password(password)
             container = self._container(name)
             if not container.is_file():
-                raise ContainerError(f"Projekt {name} existiert nicht.")
+                raise ContainerError(f"Project {name} does not exist.")
             self._require_sealed()
             self.close()
             workspace = self.open_root / name
@@ -184,10 +184,10 @@ class ContainerStore:
             name = self._validate_name(name)
             self._validate_password(password)
             if name not in self.unsealed:
-                raise ContainerError(f"Es gibt keinen unversiegelten Arbeitsbereich {name}.")
+                raise ContainerError(f"Project {name} has no working copy that is not encrypted.")
             container = self._container(name)
             if not container.is_file():
-                raise ContainerError(f"Zu {name} gibt es keinen Container; nur Verwerfen ist möglich.")
+                raise ContainerError(f"There is no project file for {name}; you can only discard it.")
             with tempfile.TemporaryDirectory(prefix=SCRATCH_PREFIX + "unpack-", dir=self.data_dir) as temporary:
                 self._decrypt(container, password, Path(temporary) / "project.tar.zst")
             workspace = self.open_root / name
@@ -210,7 +210,7 @@ class ContainerStore:
         """Delete an unsealed workspace; its container keeps the state of the last successful seal."""
         with self._lock:
             if name not in self.unsealed:
-                raise ContainerError(f"Es gibt keinen unversiegelten Arbeitsbereich {name}.")
+                raise ContainerError(f"Project {name} has no working copy that is not encrypted.")
             self._delete(self.open_root / name)
 
     def _opened(self, workspace: Path, migrated_from: int | None = None) -> OpenContainer:
@@ -241,10 +241,10 @@ class ContainerStore:
         with self._lock:
             project, password = self._require_open()
             if not isinstance(current, str) or not hmac.compare_digest(current.encode(), password.encode()):
-                raise ContainerError("Das bisherige Projekt-Passwort stimmt nicht.")
+                raise ContainerError("The current project password is wrong.")
             self._validate_password(new)
             if new == password:
-                raise ContainerError("Das neue Projekt-Passwort gleicht dem bisherigen.")
+                raise ContainerError("The new project password is the same as the current one.")
             self._password = new
             try:
                 self._persist(project)
@@ -296,13 +296,13 @@ class ContainerStore:
             try:
                 state = load_state(project.path)
             except StateError as exc:
-                raise ContainerError("Export der Projektdatei blockiert: Der Projektzustand ist ungültig.") from exc
+                raise ContainerError("Export of the project file blocked: the project state is invalid.") from exc
             self._discard_scratch(project.path)
             try:
                 self._validate_imported_repository(project.path, state)
             except ContainerError as exc:
                 raise ContainerError(
-                    f"Export der Projektdatei blockiert, weil der Import diese Datei abweisen würde: {exc}"
+                    f"Export of the project file blocked, because an import would reject it: {exc}"
                 ) from exc
             with tempfile.TemporaryDirectory(prefix=SCRATCH_PREFIX + "export-", dir=self.data_dir) as temporary:
                 destination = Path(temporary) / "export.vpsmith.age"
@@ -316,19 +316,19 @@ class ContainerStore:
         """
         with self._lock:
             if self._open is not None:
-                raise ContainerError("Schließe zuerst das geöffnete Projekt.")
+                raise ContainerError("Close the open project first.")
             self._require_sealed()
             self._validate_password(password)
             artifact = Path(artifact)
             if not artifact.is_file():
-                raise ContainerError("Die Projektdatei fehlt.")
+                raise ContainerError("The project file is missing.")
             with tempfile.TemporaryDirectory(prefix=SCRATCH_PREFIX + "import-", dir=self.data_dir) as temporary:
                 workspace = Path(temporary) / "project"
                 self._extract(artifact, password, workspace)
                 name = self._validate_import(workspace)
                 destination = self._container(name)
                 if destination.exists() and not replace:
-                    raise ContainerError(f"Ein Projekt namens {name} existiert bereits.")
+                    raise ContainerError(f"A project named {name} already exists.")
                 self.projects_dir.mkdir(mode=0o700, exist_ok=True)
                 temp_destination = self.projects_dir / f".{name}.importing"
                 shutil.copyfile(artifact, temp_destination)
@@ -346,7 +346,7 @@ class ContainerStore:
             # The model rejects input ids that could set Ansible or platform variables.
             state = load_state(workspace)
         except StateError as exc:
-            raise ContainerError("Der Projektzustand der Projektdatei ist ungültig.") from exc
+            raise ContainerError("The project state in the project file is invalid.") from exc
         self._validate_imported_repository(workspace, state)
         return self._validate_name(state.project_name)
 
@@ -405,7 +405,7 @@ class ContainerStore:
             input_text=f"{password}\n",
         )
         if decrypted.returncode != 0 or not compressed.is_file():
-            raise ContainerError("Passwort falsch oder Datei beschädigt.")
+            raise ContainerError("Wrong password or damaged file.")
 
     def _extract(self, artifact: Path, password: str, destination: Path) -> int | None:
         """Unpack, validate and upgrade in scratch space, then rename; returns the format it upgraded from.
@@ -506,7 +506,7 @@ class ContainerStore:
 
     def _require_open(self) -> tuple[OpenContainer, str]:
         if self._open is None or self._password is None:
-            raise ContainerError("Kein Projekt geöffnet.")
+            raise ContainerError("No project is open.")
         return self._open, self._password
 
     def _execute(self, argv, message: str, *, input_text: str | None = None):
@@ -517,16 +517,14 @@ class ContainerStore:
 
     def _require_sealed(self) -> None:
         if self.unsealed:
-            raise ContainerError(
-                f"Unversiegelter Arbeitsbereich {self.unsealed[0]}: zuerst versiegeln oder ausdrücklich verwerfen."
-            )
+            raise ContainerError(f"Project {self.unsealed[0]} is not encrypted yet: encrypt or discard it first.")
 
     @staticmethod
     def _require_project_state(workspace: Path) -> None:
         try:
             state = load_state(workspace)
         except StateError as exc:
-            raise ContainerError(f"Projektzustand von {workspace.name} ist ungültig") from exc
+            raise ContainerError(f"The project state of {workspace.name} is invalid") from exc
         if state.project_name != workspace.name:
             raise ContainerError("project container name does not match its contents")
 
@@ -564,18 +562,18 @@ class ContainerStore:
     def _validate_name(name: object) -> str:
         if not isinstance(name, str) or not PROJECT_NAME.fullmatch(name):
             raise ContainerError(
-                "Projektname: 1–64 Zeichen aus Buchstaben, Ziffern, Punkt, Binde- oder Unterstrich; Beginn mit Buchstabe oder Ziffer."
+                "Project name: 1 to 64 letters, digits, dots, hyphens or underscores, starting with a letter or digit."
             )
         return name
 
     @staticmethod
     def _validate_password(password: object) -> None:
         if not isinstance(password, str) or len(password) < PASSWORD_MIN_LENGTH:
-            raise ContainerError("Das Projekt-Passwort braucht mindestens 12 Zeichen.")
+            raise ContainerError("The project password needs at least 12 characters.")
         if any(unicodedata.category(char) == "Cc" for char in password):
-            raise ContainerError("Das Projekt-Passwort darf keine Steuerzeichen enthalten.")
+            raise ContainerError("The project password must not have control characters.")
         if len(password.encode("utf-8")) > PASSWORD_BYTES:
-            raise ContainerError(f"Das Projekt-Passwort darf höchstens {PASSWORD_BYTES} Byte (UTF-8) lang sein.")
+            raise ContainerError(f"The project password can have at most {PASSWORD_BYTES} bytes (UTF-8).")
 
 
 def _in_terminal(argv: list[str]) -> list[str]:

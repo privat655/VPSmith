@@ -14,6 +14,7 @@ from flask import Flask, Response, abort, current_app, jsonify, redirect, reques
 from vpsmith.platform.containers import ContainerStore
 
 from .common import csrf_token, operation_registry
+from .i18n import translated
 
 # The name `vpsmith.localhost` is loopback (browsers, systemd-resolved), and the links of the launcher use it.
 # Thus the access cookie, which is only for that host name, never goes to a different service on 127.0.0.1, on any port.
@@ -23,8 +24,8 @@ START_TICKET_SECONDS = 120
 START_TICKET_MIN_BYTES = 16  # a shorter ticket, also an empty ticket file, never opens Studio
 # The TCP sockets of this host (Linux). Each row has the local address, the remote address and the user of a socket.
 TCP_SOCKETS = Path("/proc/net/tcp")
-# While a target operation is in progress, Studio accepts only this POST: the stop of the operation.
-BUSY_ENDPOINTS = frozenset({"target.cancel_operation"})
+# While a target operation is in progress, Studio accepts only these POSTs: they do not change the project.
+BUSY_ENDPOINTS = frozenset({"target.cancel_operation", "setup.choose_language"})
 # The GETs that never read the open project: the static files, the live output of an operation and `ansible-doc`.
 UNLOCKED_ENDPOINTS = frozenset({"static", "target.operation_events", "packages.ansible_documentation"})
 
@@ -46,14 +47,14 @@ class RequestGuard:
     def __call__(self) -> Response | None:
         # A Host that is not a Studio address comes from a different origin, for example from a DNS rebind attack.
         if urlsplit(f"//{request.host}").hostname not in self.hosts:
-            return _refused("Request Host is not an allowed Studio address.\n")
+            return _refused("Request Host is not an allowed Studio address.")
         offered = request.args.get("access")
         # Bytes: with text that is not ASCII, `compare_digest` raises an exception.
         # The error page then shows the shell to a caller without access.
         if offered is not None:
             return self._open_studio(offered.encode())
         if not hmac.compare_digest(request.cookies.get(ACCESS_COOKIE, "").encode(), _access_key()):
-            return _refused("Open VPSmith Studio through the access link printed at startup.\n")
+            return _refused("Open VPSmith Studio through the access link printed at startup.")
         if request.method == "POST":
             _require_same_origin()
         return None
@@ -62,7 +63,7 @@ class RequestGuard:
         """Set the access cookie for the access key or for a fresh start ticket. Then go to the path of the link."""
         key = _access_key()
         if not (hmac.compare_digest(offered, key) or self._redeem(offered)):
-            return _refused("Invalid or already used VPSmith Studio access link.\n")
+            return _refused("Invalid or already used VPSmith Studio access link.")
         response = redirect(request.path)
         response.set_cookie(ACCESS_COOKIE, key.decode(), httponly=True, samesite="Strict", path="/")
         return response
@@ -109,7 +110,7 @@ def _access_key() -> bytes:
 
 def _refused(text: str) -> Response:
     """A plain text answer with 403. The HTML shell shows the open project, thus a refused request never gets it."""
-    return Response(text, 403, mimetype="text/plain")
+    return Response(f"{translated(text)}\n", 403, mimetype="text/plain")
 
 
 def _require_same_origin() -> None:
@@ -162,14 +163,14 @@ def _refuse_while_busy() -> None:
         abort(503, "Studio is shutting down")
     # Only the target lock of the registry tells if Studio is busy.
     if operation_registry().running() and request.endpoint not in BUSY_ENDPOINTS:
-        abort(409, "Eine Zieloperation läuft bereits. Warte in der Live-Ansicht auf das Ergebnis.")
+        abort(409, "An operation is already running. Wait for its result.")
 
 
 def _stale_form():
-    message = "Ungültiges oder veraltetes Formular. Lade die Seite neu."
+    text = "Invalid or outdated form. Reload the page."
     if request.form.get("format") == "json":
-        return jsonify(error=message), 400
-    abort(400, message)
+        return jsonify(error=translated(text)), 400
+    abort(400, text)
 
 
 def _reading(view, containers: ContainerStore):

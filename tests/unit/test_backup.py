@@ -190,7 +190,7 @@ class BackupContractTests(unittest.TestCase):
     def test_module_backup_without_artifacts_fails(self):
         package = Release("app", "1.0.0", kind="app", artifacts=("/srv/out.tar",)).write(self.data_dir)
         execute = RecordingExecute(returncode=2)
-        with self.assertRaisesRegex(BackupError, "App-Export"):
+        with self.assertRaisesRegex(BackupError, "app export"):
             self.manager(execute, operation_runner=fake_runner(["failed"])).create_module_backup(package)
 
     def test_export_secrets_requires_package_playbook(self):
@@ -216,7 +216,7 @@ class BackupContractTests(unittest.TestCase):
 
         with (
             mock.patch("vpsmith.platform.backup_manager.run_automation", side_effect=fake_automation),
-            self.assertRaisesRegex(BackupError, "Secrets-Rückholung"),
+            self.assertRaisesRegex(BackupError, "recover the secrets"),
         ):
             self.manager(RecordingExecute(), operation_runner=runner).export_secrets(package)
         remote = received[0]["vpsmith_export_secrets_remote"]
@@ -238,7 +238,7 @@ class BackupContractTests(unittest.TestCase):
             ),
             mock.patch(
                 "vpsmith.platform.backup_manager.merge_secret_values",
-                side_effect=lambda _data_dir, values, **_tools: merged.append(values),
+                side_effect=lambda _data_dir, _package_id, values, **_tools: merged.append(values),
             ),
         ):
             result = manager.export_secrets(package)
@@ -279,9 +279,9 @@ class BackupContractTests(unittest.TestCase):
 
                 kept = manager().create(package, cause="update")
                 self.assertTrue(kept.is_file())
-                self.assertIn("der Sicherheitspunkt bleibt, das Update folgt", "".join(lines))
+                self.assertIn("the backup stays and the update follows", "".join(lines))
                 # Manually, too: an ailing package needs its data saved before it is repaired.
-                with self.assertRaisesRegex(SnapshotUnhealthy, "^app 1.0.0 .*; der Sicherheitspunkt bleibt"):
+                with self.assertRaisesRegex(SnapshotUnhealthy, "^app 1.0.0 .*; the backup stays"):
                     manager().create(package)
                 archives = sorted((self.backups / "internal").iterdir())
                 self.assertEqual(len(archives), 2)
@@ -330,12 +330,10 @@ class BackupContractTests(unittest.TestCase):
         new = Release("app", "1.0.1", kind="app", persistent=("/srv/data",)).write(self.data_dir)
         project = mock.Mock(path=self.data_dir, target=TARGET)
         project.installed_release.return_value = old
-        project.backups.return_value.create.side_effect = BackupError(
-            "app ließ sich vor dem Sicherheitspunkt nicht stoppen"
-        )
+        project.backups.return_value.create.side_effect = BackupError("app did not stop before the backup")
         with (
             mock.patch.object(workflows, "ApplicationLifecycle") as lifecycle,
-            self.assertRaisesRegex(BackupError, "Pflicht-Sicherheitspunkt fehlgeschlagen, das Update lief nicht: app"),
+            self.assertRaisesRegex(BackupError, "The backup before the update failed, the update did not run: app"),
         ):
             workflows.apply_package(project, new, {}, lambda line: None)
         lifecycle.assert_not_called()
@@ -377,7 +375,7 @@ class BackupContractTests(unittest.TestCase):
         # A safety point that cannot be archived starts the package again, and nothing is removed.
         operations.clear()
         failing = self.manager(RecordingExecute(returncode=1), operation_runner=fake_runner(calls=operations))
-        with self.assertRaisesRegex(BackupError, "fehlgeschlagen, nichts wurde entfernt"):
+        with self.assertRaisesRegex(BackupError, "failed, nothing was removed"):
             failing.preserve(package)
         self.assertEqual(operations, ["stop", "start"])
 

@@ -61,16 +61,16 @@ class SetupAndSettingsTests(StudioTestBase):
         shutil.copytree(example.path, repo / "packages" / example.id)
         return example
 
-    def test_settings_renders_stations_without_target_and_source(self):
-        page = self.client.get("/settings").get_data(as_text=True)
-        self.assertIn("Einrichtungsstand", page)
-        self.assertIn("Package-Quelle verbinden", page)
-        self.assertIn("Nicht eingerichtet", page)
+    def test_the_project_page_leads_to_the_setup_without_a_server(self):
+        self.assert_page("/settings", "Noch kein Server eingerichtet", 'href="/setup"', Absent('action="/target/test"'))
 
-    def test_navigation_keeps_settings_and_adds_setup_progress_until_onboarded(self):
-        setup = self.client.get("/setup").get_data(as_text=True)
-        self.assertIn('aria-current="page">Einrichtung 0/5</a>', setup)
-        self.assertIn('href="/settings" data-label="Einstellungen" >Einstellungen</a>', setup)
+    def test_the_setup_counts_its_steps_once_and_leaves_the_navigation_when_it_is_done(self):
+        self.assert_page(
+            "/setup",
+            'href="/setup" aria-current="page">Einrichtung</a>',
+            '<li class="active" aria-current="step">Quelle</li><li class="open" >Core</li>',
+        )
+        self.assert_page("/target", 'href="/setup" >Einrichtung</a>', "Die Einrichtung ist noch nicht fertig.")
         save_state(
             self.project,
             State(
@@ -84,17 +84,15 @@ class SetupAndSettingsTests(StudioTestBase):
                 ),
             ),
         )
-        settings = self.client.get("/settings").get_data(as_text=True)
-        self.assertIn('aria-current="page">Einstellungen</a>', settings)
-        self.assertNotIn("setup-link", settings)
+        self.assert_page("/settings", 'href="/settings" aria-current="page"', Absent('href="/setup"'))
 
     def test_setup_offers_local_or_existing_github_but_not_github_creation(self):
         self.assert_page(
             "/setup",
             'action="/project/local"',
-            "Lokales Git verwenden",
+            "Lokal speichern",
             'action="/project/github"',
-            "Bestehendes GitHub-Repo verbinden",
+            "GitHub verbinden",
             Absent("Neues privates Repo anlegen"),
             Absent('name="mode"'),
         )
@@ -148,9 +146,9 @@ class SetupAndSettingsTests(StudioTestBase):
 
         self.assert_contains(
             page,
-            "Core-Package fehlt",
-            "Core aus Beispielen übernehmen",
+            "Womit soll dein Server laufen?",
             'href="/packages/adopt/',
+            'action="/setup/core"',
             Absent('action="/setup/cloud-init"'),
         )
 
@@ -161,8 +159,8 @@ class SetupAndSettingsTests(StudioTestBase):
         with mock.patch("vpsmith.platform.workspace.list_releases", return_value=()):
             page = self.client.get("/setup").get_data(as_text=True)
 
-        self.assertIn("Core-Freigabe fehlt", page)
-        self.assertIn('href="/packages/' + example.id + '"', page)
+        self.assertIn("Dem Core fehlt noch eine Version", page)
+        self.assertIn(f'action="/project/release/{example.id}/plan"', page)
         self.assertNotIn('action="/setup/cloud-init"', page)
 
     def test_setup_renders_target_form_for_released_core(self):
@@ -200,7 +198,7 @@ class SetupAndSettingsTests(StudioTestBase):
         with mock.patch("vpsmith.platform.workspace.list_releases", return_value=listed):
             page = self.client.get("/setup").get_data(as_text=True)
 
-        self.assertIn("Core-Freigabe nicht lesbar", page)
+        self.assertIn("Die Version des Cores ist nicht lesbar", page)
         self.assertIn('href="/packages/' + example.id + '"', page)
         self.assertNotIn('action="/setup/cloud-init"', page)
 
@@ -211,7 +209,7 @@ class SetupAndSettingsTests(StudioTestBase):
         )
         self.assertEqual(response.status_code, 302, response.get_data(as_text=True))
         self.assert_page(
-            "/setup", "ssh-ed25519", 'action="/target/bootstrap"', "authorized_keys", Absent("Cloud-init-Inhalt")
+            "/setup", "ssh-ed25519", 'action="/target/bootstrap"', "authorized_keys", Absent("cloud-init-src")
         )
         self.assertTrue((self.project / "state.json").is_file())
         saved = (self.project / "state.json").read_text()
@@ -227,7 +225,7 @@ class SetupAndSettingsTests(StudioTestBase):
         self.assert_response(
             response,
             400,
-            "Host/IP ist kein gültiger Hostname",
+            "Die Adresse ist kein gültiger Hostname",
             'value="not..valid" aria-invalid="true" aria-describedby="adopt-error"',
             "<details open>",
             'name="ssh_user" value="ops"',
@@ -246,12 +244,12 @@ class SetupAndSettingsTests(StudioTestBase):
         self.assertEqual(self.post("/setup/connection", host="203.0.113.12", _csrf=self.csrf()).status_code, 409)
         self.assertEqual(load_state(self.project).target.host, "203.0.113.11")
 
-    def test_the_existing_vps_path_is_folded_and_names_the_missing_cloud_init(self):
+    def test_the_existing_vps_path_is_folded(self):
         self.connect_empty_repository()
 
         page = self.client.get("/setup").get_data(as_text=True)
 
-        summary = page.index("Alternativ: Bestehenden VPS übernehmen (ohne Cloud-init)")
+        summary = page.index("Vorhandenen VPSmith-Server verbinden")
         self.assertNotIn("open", page[page.rindex("<details", 0, summary) : summary])
         self.assertLess(page.index('action="/setup/adopt-target"'), page.index("</details>", summary))
 
@@ -259,7 +257,7 @@ class SetupAndSettingsTests(StudioTestBase):
         self.connect_empty_repository()
         self.post("/setup/adopt-target", host="203.0.113.10", _csrf=self.csrf())
         page = self.client.get("/setup").get_data(as_text=True)
-        self.assertIn("Auf diesem Weg erzeugt Studio keine Cloud-init.", page)
+        self.assertNotIn("cloud-init-src", page)
         self.assertIn('action="/setup/discard-target"', page)
 
         unconfirmed = self.post("/setup/discard-target", _csrf=self.csrf())
@@ -270,7 +268,7 @@ class SetupAndSettingsTests(StudioTestBase):
         response = self.discard_target()
         self.assertTrue((self.project / "ssh" / "id_ed25519").is_file())
         page = self.client.get(response.headers["Location"]).get_data(as_text=True)
-        self.assertIn("Ziel verworfen.", page)
+        self.assertIn("Server verworfen.", page)
         self.assertIn('action="/setup/adopt-target"', page)
         entry = read_history(self.project)[-1]
         self.assertEqual(entry["operation"], "discard-target")
@@ -285,15 +283,15 @@ class SetupAndSettingsTests(StudioTestBase):
         save_state(self.project, replace(load_state(self.project), target=target))
         (self.project / "cloud-init.user.yaml").write_text("#cloud-config\n", encoding="utf-8")
         page = self.client.get("/setup").get_data(as_text=True)
-        self.assertIn("die Core-Wahl mit ihren Eingaben und die Cloud-init", page)
-        self.assertNotIn("Auf diesem Weg erzeugt Studio keine Cloud-init.", page)
+        self.assertIn("Angaben und Cloud-init verwerfen.", page)
+        self.assertIn("cloud-init-src", page)
 
         self.discard_target()
 
         self.assertFalse((self.project / "cloud-init.user.yaml").exists())
         self.assertIn('action="/setup/cloud-init"', self.client.get("/setup").get_data(as_text=True))
         log = (self.project / read_history(self.project)[-1]["log_path"]).read_text(encoding="utf-8")
-        self.assertIn(f"die Cloud-init aus {package.id} {package.version}", log)
+        self.assertIn(f"the cloud-init of {package.id} {package.version}", log)
 
     def test_a_bootstrapped_or_rebuilt_target_is_never_discarded(self):
         core = PackageRef("core-a", "1.0.0", "vpsmith/core-a/1.0.0")
@@ -316,9 +314,9 @@ class SetupAndSettingsTests(StudioTestBase):
             return self.client.get("/setup").get_data(as_text=True)
 
         firewall = "#cloud-config\nruncmd:\n  - [ufw, allow, 22/tcp]\n"
-        self.assertNotIn("nennt SSH-Port", setup_page(22, firewall))
-        self.assertIn("Die Cloud-init nennt SSH-Port 2222 nicht.", setup_page(2222, firewall))
-        self.assertNotIn("nennt SSH-Port", setup_page(2222, firewall.replace("22/tcp", "2222/tcp")))
+        self.assertNotIn("nennt den SSH-Port", setup_page(22, firewall))
+        self.assertIn("Die Cloud-init nennt den SSH-Port 2222 nicht.", setup_page(2222, firewall))
+        self.assertNotIn("nennt den SSH-Port", setup_page(2222, firewall.replace("22/tcp", "2222/tcp")))
 
     def test_connection_test_runs_in_worker_and_reports_executor_result(self):
         save_state(self.project, State(project_name="setup", target=TargetState(host="203.0.113.10")))

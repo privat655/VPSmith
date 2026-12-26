@@ -23,6 +23,7 @@ from .manifest import ModulePackage, PackageError
 from .model import State
 from .overview import rebuild
 from .runner import OperationContext, OperationResult, RunnerError, run_operation
+from .tools import step
 from .workspace import Workspace, WorkspaceError
 
 AUTOMATION = Path(__file__).resolve().parents[3] / "automation"
@@ -75,7 +76,7 @@ def _unapplied(state: State, path: Path) -> dict:
     """Installed packages the current target has not applied yet; nothing runs before its bootstrap check."""
     target = state.target
     if target is None or not target.bootstrap_complete:
-        raise WorkspaceError("Prüfe zuerst den Bootstrap des Ziel-VPS.")
+        raise WorkspaceError("Check the connection to the server first.")
     return {ref.id: ref for ref in rebuild(state, read_history(path)).apply}
 
 
@@ -85,19 +86,18 @@ def check_apply(project: Workspace, package: ModulePackage) -> None:
     pending, core = _unapplied(state, project.path), state.target.core
     core_pending = core is not None and core.id in pending
     if package.kind == "app" and core_pending:
-        raise WorkspaceError(f"Neuaufbau: Wende zuerst den Core {core.id} an.")
+        raise WorkspaceError(f"New server: install the Core {core.id} first.")
     ref = pending.get(package.id)
     if ref is not None and ref.version != package.version:
         raise WorkspaceError(
-            f"Neuaufbau: Wende zuerst die installierte Version {ref.version} von {package.id} an und spiele "
-            "ihre Daten zurück; aktualisiere danach."
+            f"New server: first install version {ref.version} of {package.id} and restore its data, then update."
         )
 
 
 def check_snapshot(project: Workspace, package_id: str) -> None:
     """A safety point needs the package running on the current target, never an empty rebuilt one."""
     if package_id in _unapplied(project.state, project.path):
-        raise WorkspaceError(f"Neuaufbau: {package_id} läuft auf diesem Ziel noch nicht. Wende es zuerst an.")
+        raise WorkspaceError(f"New server: {package_id} does not run there yet. Install it first.")
 
 
 def snapshot_all(project: Workspace, emit) -> Outcome:
@@ -111,7 +111,7 @@ def snapshot_all(project: Workspace, emit) -> Outcome:
             package = project.installed_release(ref.id)
             if not package.persistent_paths:
                 continue
-            emit(f"vpsmith: Sicherheitspunkt für {package.id} {package.version}\n")
+            emit(f"vpsmith: backup of {package.id} {package.version}\n")
             check_snapshot(project, package.id)
             project.backups(emit).create(package)
         except SnapshotUnhealthy as exc:
@@ -120,9 +120,9 @@ def snapshot_all(project: Workspace, emit) -> Outcome:
         except (BackupError, GitSyncError, PackageError, RunnerError, WorkspaceError) as exc:
             emit(f"vpsmith: {ref.id}: {exc}\n")
             failed.append(ref.id)
-    problems = [f"Sicherheitspunkt fehlgeschlagen: {', '.join(failed)}"] if failed else []
+    problems = [f"Backup failed: {', '.join(failed)}"] if failed else []
     if unhealthy:
-        problems.append(f"gesichert, aber Neustart oder Prüfung fehlgeschlagen: {', '.join(unhealthy)}")
+        problems.append(f"backed up, but the restart or the check failed: {', '.join(unhealthy)}")
     return Outcome(
         "failed" if problems else "success",
         error="; ".join(problems) or None,
@@ -164,20 +164,22 @@ class _Apply:
         installed = needs_update_snapshot(self.project, self.package)
         if installed is None:
             return False
+        self.emit(step("backup"))
         try:
             self.project.backups(self.emit).create(installed, cause="update")
         except (BackupError, RunnerError) as exc:
-            raise BackupError(f"Pflicht-Sicherheitspunkt fehlgeschlagen, das Update lief nicht: {exc}") from exc
+            raise BackupError(f"The backup before the update failed, the update did not run: {exc}") from exc
         return True
 
     def adopt_snapshot(self) -> None:
         """Make a safety point of the data that the VPS has for the package."""
+        self.emit(step("backup"))
         try:
             self.project.backups(self.emit).create(self.package, inputs=self.inputs, cause="update")
         except (BackupError, RunnerError) as exc:
             raise BackupError(
-                f"Der Bestand ließ sich nicht sichern, nichts wurde angewendet: {exc}. Fehlen die Pfade, weil "
-                f"{self.package.id} auf dem VPS noch nicht läuft, plane ohne „Bestand vorher sichern“."
+                f"Could not back up the existing data, nothing was installed: {exc}. If "
+                f"{self.package.id} does not run on the server yet, install it without this backup."
             ) from exc
 
     def run(self, *, snapshot: bool) -> Outcome:
@@ -186,6 +188,7 @@ class _Apply:
         After an exception, raise `WorkflowFailure` with the effects that are known.
         """
         before = len(read_history(self.project.path))
+        self.emit(step("install"))
         try:
             result, partial = self._apply_app() if self.package.kind == "app" else self._apply_core()
             return Outcome.of(result, package_id=self.package.id, partial=partial, snapshot=snapshot, started=True)
@@ -203,6 +206,7 @@ class _Apply:
         applied = run_operation(context, self.package, "apply", self.inputs)
         if applied.status != "success":
             return applied, False
+        self.emit(step("check"))
         validated = run_operation(context, self.package, "validate", self.inputs)
         return validated, validated.status != "success"
 
@@ -224,7 +228,9 @@ def saves_before_remove(project: Workspace, package: ModulePackage) -> bool:
 def remove_app(project: Workspace, package: ModulePackage, emit, *, save_current: bool = False) -> Outcome:
     """Remove an app; with ``save_current`` its data becomes a safety point first, within the same stop."""
     if save_current:
+        emit(step("backup"))
         project.backups(emit).preserve(package)
+    emit(step("remove"))
     try:
         result = ApplicationLifecycle(project.path, project.target, output_callback=emit).run(
             package, "remove", destructive_confirmed=True
@@ -248,7 +254,7 @@ def direct_operation(project: Workspace, package: ModulePackage, operation: str,
 def validate_all(project: Workspace, packages: list[ModulePackage], emit, *, unavailable=()) -> Outcome:
     """Validate the installed packages; one whose release cannot be loaded fails without stopping the others."""
     for package_id in unavailable:
-        emit(f"vpsmith: {package_id}: Freigabe nicht verfügbar, nicht prüfbar\n")
+        emit(f"vpsmith: {package_id}: version not available, cannot check it\n")
     failed = [
         *unavailable,
         *(
@@ -259,7 +265,7 @@ def validate_all(project: Workspace, packages: list[ModulePackage], emit, *, una
     ]
     return Outcome(
         "failed" if failed else "success",
-        error=f"Prüfung fehlgeschlagen: {', '.join(failed)}" if failed else None,
+        error=f"Check failed: {', '.join(failed)}" if failed else None,
         retry_action="/target/validate-all",
     )
 
@@ -316,15 +322,15 @@ def move_connection(project: Workspace, connection: AnsibleTarget, emit) -> Outc
     known = set(known_host_fingerprints(project.path, previous))
     if not known:
         raise WorkspaceError(
-            "Für die bisherige Verbindung ist kein Host-Key bekannt, also lässt sich nicht prüfen, ob es derselbe "
-            "Server ist. Führe zuerst den Verbindungstest aus oder setze das Ziel als neuen Server."
+            "No host key is known for the current connection, so Studio cannot tell if it is the same server. "
+            "Test the connection first, or set it as a new server."
         )
     completed = run_playbook(PlaybookContext(project.path, connection, emit), AUTOMATION / "test-connection.yml")
     if completed.returncode != 0:
         return Outcome(
             "failed",
             exit_code=completed.returncode,
-            error="Die neue Verbindung schlägt fehl; Studio behält die bisherige.",
+            error="The new connection failed; Studio keeps the current one.",
         )
     offered = set(known_host_fingerprints(project.path, connection))
     if not offered or not offered <= known:
@@ -332,11 +338,11 @@ def move_connection(project: Workspace, connection: AnsibleTarget, emit) -> Outc
             reset_known_host(project.path, connection)
         return Outcome(
             "failed",
-            error="Unter der neuen Verbindung antwortet ein Server mit anderem Host-Key. Studio behält die bisherige "
-            "Verbindung; ist es ein neuer Server, setze das Ziel als neuen Server.",
+            error="A server with a different host key answers at the new address. Studio keeps the current "
+            "connection; if it is a new server, set it as a new server.",
         )
     project.retarget(connection, same_server=True)
-    emit(f"vpsmith: derselbe Host-Key ({', '.join(sorted(offered))}); die neue Verbindung ist gespeichert.\n")
+    emit(f"vpsmith: same host key ({', '.join(sorted(offered))}); the new connection is saved.\n")
     return Outcome("success")
 
 
@@ -363,13 +369,13 @@ def rotate_ssh_key(project: Workspace, emit, seal) -> Outcome:
     with tempfile.TemporaryDirectory(prefix="vpsmith-ssh-", dir=project.path) as scratch:
         private_key, public_key = generate_ssh_keypair(Path(scratch))
         new_key = public_key.read_text(encoding="utf-8").strip()
-        emit(f"vpsmith: neuer Schlüssel {public_key_fingerprint(new_key)}, bisher {public_key_fingerprint(old_key)}\n")
+        emit(f"vpsmith: new key {public_key_fingerprint(new_key)}, current key {public_key_fingerprint(old_key)}\n")
         code = authorized(new_key, "present")
         if code:
             return Outcome(
                 "failed",
                 exit_code=code,
-                error="Der neue Schlüssel ließ sich nicht eintragen; Studio nutzt weiter den bisherigen.",
+                error="Could not add the new key; Studio keeps the current one.",
             )
         tested = run_playbook(
             PlaybookContext(project.path, project.target, emit, private_key), AUTOMATION / "test-connection.yml"
@@ -379,20 +385,20 @@ def rotate_ssh_key(project: Workspace, emit, seal) -> Outcome:
             return Outcome(
                 "failed",
                 exit_code=tested.returncode,
-                error="Mit dem neuen Schlüssel kam keine Verbindung zustande; Studio nutzt weiter den bisherigen und hat "
-                "den neuen wieder ausgetragen.",
+                error="Could not connect with the new key; Studio keeps the current one and removed the new one "
+                "from the server.",
             )
         project.replace_ssh_key(private_key, public_key)
     seal()
-    emit("vpsmith: Studio nutzt jetzt den neuen Schlüssel.\n")
+    emit("vpsmith: Studio now uses the new key.\n")
     code = authorized(old_key, "absent")
     if code:
         return Outcome(
             "failed",
             exit_code=code,
             partial=True,
-            error=f"Der neue Schlüssel ist aktiv, der bisherige aber noch auf dem VPS eingetragen. Entferne die Zeile mit "
-            f"diesem Schlüssel aus ~/.ssh/authorized_keys von {project.target.user}: {old_key}",
+            error=f"The new key is active, but the server still accepts the old one. Remove the line with this key from "
+            f"~/.ssh/authorized_keys of {project.target.user}: {old_key}",
         )
     return Outcome("success")
 

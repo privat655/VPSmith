@@ -5,8 +5,9 @@ from .ansible import AnsibleTarget, PlaybookContext, run_automation
 from .manifest import ModulePackage, PackageError, load_package, resolve_inputs
 from .model import PackageRef, State, TargetState
 from .runner import OperationContext, OperationResult, RunnerError, check_installed_paths, run_operation
-from .secrets import delete_secret_values, ensure_secret_values, load_optional_secrets
+from .secrets import delete_secret_values, load_optional_secrets, merge_secret_values
 from .state import load_state, save_state
+from .tools import step
 
 APP_OPERATIONS = frozenset({"apply", "validate", "start", "stop", "restart", "remove"})
 
@@ -102,6 +103,8 @@ class ApplicationLifecycle:
         applied = self._run(package, "apply", plan.input_values)
         if applied.status != "success":
             return LifecycleResult("apply", "failed", (applied,))
+        if self.output_callback is not None:
+            self.output_callback(step("check"))
         validated = self._run(package, "validate", plan.input_values)
         status = "success" if validated.status == "success" else "failed"
         return LifecycleResult("apply", status, (applied, validated))
@@ -114,17 +117,17 @@ class ApplicationLifecycle:
                 "delete_paths.yml",
                 {"vpsmith_persistent_paths": list(package.persistent_paths)},
             )
-        deleted = load_optional_secrets(self.data_dir, plan.delete_secrets)
+        deleted = load_optional_secrets(self.data_dir, package.id, plan.delete_secrets)
         state = load_state(self.data_dir)
         try:
-            delete_secret_values(self.data_dir, plan.delete_secrets)
+            delete_secret_values(self.data_dir, package.id, plan.delete_secrets)
             apps = tuple(app for app in state.target.apps if app.id != package.id)
             save_state(self.data_dir, replace(state, target=replace(state.target, apps=apps)))
         except BaseException:
-            self._restore(state, deleted)
+            self._restore(state, package.id, deleted)
             raise
 
-    def _restore(self, state: State, secrets: dict[str, str]) -> None:
+    def _restore(self, state: State, package_id: str, secrets: dict[str, str]) -> None:
         """Write the state and the secrets again as they were before the remove.
 
         Raise `LifecycleError` if this is not possible.
@@ -135,7 +138,7 @@ class ApplicationLifecycle:
                 if load_state(self.data_dir) != state:
                     save_state(self.data_dir, state)
             finally:
-                ensure_secret_values(self.data_dir, secrets, ())
+                merge_secret_values(self.data_dir, package_id, secrets)
         except BaseException as exc:
             raise LifecycleError("remove recovery failed; preserve the project workspace before restarting") from exc
 
@@ -204,10 +207,8 @@ def _installed_ref(state: State, package_id: str) -> PackageRef | None:
 
 
 def _removable_secrets(data_dir: Path, state: State, removed: ModulePackage) -> tuple[str, ...]:
-    target = state.target
-    retained = set()
-    refs = (*target.apps, *((target.core,) if target.core and removed.secrets else ()))
-    for ref in refs:
+    """The secrets that a remove deletes. Raise `LifecycleError` if an installed app requires the removed app."""
+    for ref in state.target.apps:
         if ref.id == removed.id:
             continue
         package_root = Path(data_dir) / "releases" / ref.id / ref.version
@@ -217,7 +218,6 @@ def _removable_secrets(data_dir: Path, state: State, removed: ModulePackage) -> 
             raise LifecycleError(f"cannot inspect installed package {ref.id}@{ref.version}") from exc
         if removed.id in dependent.requires:
             raise LifecycleError(f"cannot remove {removed.id}: required by installed application {ref.id}")
-        retained.update(spec.id for spec in dependent.secrets)
     # Its safety points still need these values when the app is installed again. Keeping them in the
     # existing secret store also preserves generated keys; recreating one would strand encrypted data.
-    return () if removed.persistent_paths else tuple(spec.id for spec in removed.secrets if spec.id not in retained)
+    return () if removed.persistent_paths else tuple(spec.id for spec in removed.secrets)

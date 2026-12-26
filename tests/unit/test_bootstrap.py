@@ -72,6 +72,8 @@ class BootstrapTests(unittest.TestCase):
                 ["ssh-keygen", "-l", "-f", str(public_key)], capture_output=True, text=True, check=True
             )
             self.assertEqual(public_key_fingerprint(public_key.read_text()), listed.stdout.split()[1])
+            # The key goes to the server: its comment does not name the user or this computer.
+            self.assertEqual(public_key.read_text().split()[2:], ["vpsmith"])
 
     def test_incomplete_or_failed_key_generation_is_not_silently_replaced(self):
         with tempfile.TemporaryDirectory() as tmp:

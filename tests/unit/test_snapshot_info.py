@@ -89,7 +89,7 @@ class SnapshotInfoTests(unittest.TestCase):
         manager._run_automation = stub_automation
         with self.assertRaises(SnapshotUnhealthy) as caught:
             manager.create(package)
-        self.assertIn("nicht neu starten", str(caught.exception))
+        self.assertIn("did not start again", str(caught.exception))
         archives = list((self.backups / "internal").iterdir())
         self.assertEqual(len(archives), 1)  # published, and no staged, hidden archive is left
         self.assertFalse(archives[0].name.startswith("."))
@@ -233,9 +233,7 @@ class SnapshotInfoTests(unittest.TestCase):
             ["tar", "--zstd", "-cf", values["vpsmith_archive_local"], "--files-from", "/dev/null"], check=True
         )
         manager.create(package)
-        self.assertIn(
-            "demo-app hat kein stop.yml; der Sicherheitspunkt entsteht aus laufenden Diensten", "".join(lines)
-        )
+        self.assertIn("demo-app has no stop.yml; the backup reads the data of running services", "".join(lines))
 
     def test_a_new_app_export_keeps_the_newest_five_of_its_package(self):
         directory = self.backups / "module" / "demo-app"

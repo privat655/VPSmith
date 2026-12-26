@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check, diff_review, form_errors, input_fields, invalid_attrs, rail, secret_fields with context %}
+{% set active_area = "packages" %}
+{% block title %}{{ view.title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endblock %}
+{% block content %}
+  <h1>{{ view.title }}</h1>
+  {{ rail(rail_stops) }}
+  {{ diff_review(diff) if operation != 'remove' }}
+  {% if view.input_changes or secret_changes %}
+    <ul class="rows">{% for label, old, new in view.input_changes %}<li><strong>{{ label }}</strong><span>{{ old }} → {{ new }}</span></li>{% endfor %}{% for label, status in secret_changes %}<li><strong>{{ label }}</strong><span>{{ status }}</span></li>{% endfor %}</ul>
+  {% endif %}
+  {% if steps %}
+    <ol class="steps">{% for name in steps %}<li><span>{{ step_label(name, package.version) }}</span>{% if step_hint(name) %}<small>{{ step_hint(name) }}</small>{% endif %}</li>{% endfor %}</ol>
+  {% endif %}
+  {% if operation == 'remove' and package.persistent_paths %}
+    <p>{{ _("Diese Daten werden auf dem Server gelöscht:") }} {% for path in package.persistent_paths %}<code>{{ path }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
+  {% if removed_secrets %}<p>{{ _("Diese Secrets werden gelöscht:") }} {{ removed_secrets|join(', ') }}</p>{% endif %}
+  {% if operation == 'remove' and kept_secrets %}<p>{{ _("Diese Secrets bleiben im Projekt:") }} {{ kept_secrets|join(', ') }}</p>{% endif %}
+  {% if view.way_back %}<p class="aside">{{ view.way_back }}</p>{% endif %}
+  {% if view.note %}<p class="aside">{{ view.note }}</p>{% endif %}
+  {% if unstopped %}<p class="band hot">{{ _("Ohne stop.yml und start.yml laufen die Dienste während einer Sicherung weiter. Sie kann dann unvollständig sein.") }}</p>{% endif %}
+  {% if missing_secrets %}<p class="band hot">{{ _("Diese Secrets werden neu erzeugt: {secrets}. Passen sie nicht zu den vorhandenen Daten, sind die Daten nicht mehr lesbar.", secrets=missing_secrets|join(', ')) }}</p>{% endif %}
+  {% if operation == 'apply' and not reinstall and (package.inputs or secret_status) %}
+    <details data-review-values>
+      <summary>{{ _("Einstellungen und Secrets") }}</summary>
+      <form method="post" action="{{ edit_action }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="version" value="{{ package.version }}">
+        <input type="hidden" name="form_name" value="{{ form.get('form_name', 'apply') }}">
+        {{ input_fields(package.inputs, values, 'apply') }}
+        {{ secret_fields(secret_rows, 'apply') }}
+        {% if secret_status %}<ul class="rows">{% for _id, label, status in secret_status %}<li><strong>{{ label }}</strong><span>{{ status }}</span></li>{% endfor %}</ul>{% endif %}
+        <div class="actions"><button>{{ _("Werte übernehmen") }}</button></div></form>
+    </details>
+  {% endif %}
+  {% if operation == 'release' %}
+    <form method="post" action="/project/release/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ release_token }}">
+      <input type="hidden" name="confirmed" value="yes">
+      <div class="actions"><button class="main">{{ view.button }}</button> <a class="text" href="/packages/{{ package.id }}">{{ _("Abbrechen") }}</a></div></form>
+  {% elif operation == 'remove' %}
+    <form method="post" action="/target/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      {{ form_errors('remove') }}
+      <label class="field"><span>{{ _("Zum Bestätigen {text} eingeben", text=package.id) }}</span><input name="destructive_confirmation" autocomplete="off" required pattern="{{ package.id|replace('.', '\\.') }}"{{ invalid_attrs('remove', 'destructive_confirmation') }}></label>
+      <div class="actions"><button class="danger main">{{ view.button }}</button> <a class="text" href="/packages/{{ package.id }}">{{ _("Abbrechen") }}</a></div></form>
+  {% else %}
+    <form method="post" action="/target/confirm">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="plan_token" value="{{ plan_token }}">
+      <input type="hidden" name="confirmed" value="yes">
+      {% if adopt_snapshot %}{{ check('adopt_snapshot', _("Vorhandene Daten vorher sichern. Abwählen, wenn {name} auf dem Server noch nicht läuft.", name=package.display_name), checked=True) }}{% endif %}
+      <div class="actions"><button class="main" data-review-confirm>{{ view.button }}</button>
+        {% if release_token %}<button form="release-form">{{ _("Nur Version anlegen") }}</button>{% endif %}
+        <a class="text" href="/packages/{{ package.id }}">{{ _("Abbrechen") }}</a></div></form>
+    {% if release_token %}
+      <form method="post" action="/project/release/confirm" id="release-form">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="plan_token" value="{{ release_token }}">
+        <input type="hidden" name="confirmed" value="yes"></form>
+    {% endif %}
+  {% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/vendor/diff2html.min.js"></script>{% endblock %}

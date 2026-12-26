@@ -357,9 +357,9 @@ class AcceptanceFlowTests(unittest.TestCase):
             )
             facts = OverviewFacts(state, GitSummary("clean"), read_history(project.path), {}, True, snapshots)
             self.assertEqual(next_action(facts).kind, "rebuild_apply")
-            with self.assertRaisesRegex(WorkspaceError, "Neuaufbau"):
+            with self.assertRaisesRegex(WorkspaceError, "New server"):
                 workflows.check_snapshot(project, "core-acceptance")
-            with self.assertRaisesRegex(WorkspaceError, "installierte Version 1.0.0"):
+            with self.assertRaisesRegex(WorkspaceError, "install version 1.0.0"):
                 workflows.check_apply(project, update)
             installed = project.release("core-acceptance", "1.0.0", tag)
             workflows.check_apply(project, installed)

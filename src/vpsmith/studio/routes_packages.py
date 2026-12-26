@@ -1,15 +1,10 @@
-from pathlib import Path
-
-from flask import Blueprint, Response, abort, current_app, redirect, render_template, request
+from flask import Blueprint, Response, abort, redirect, render_template, request
 
 from vpsmith.platform.gitsync import (
     GitRepo,
     GitSyncError,
     adopt_origin,
-    changed_files,
     diff_refs,
-    fetch_status,
-    head_commit,
     local_status,
     rebase_onto_origin,
     synchronize,
@@ -18,17 +13,18 @@ from vpsmith.platform.gitsync import (
 from vpsmith.platform.history import read_history, record_action
 from vpsmith.platform.manifest import (
     SEGMENT,
-    ModulePackage,
     PackageError,
     adopt_example,
-    discover_packages,
     load_package,
     required_files,
     scan_packages,
 )
-from vpsmith.platform.releases import ReleaseSource, create_release, list_releases, planned_release_version
 
 from .common import FormError, containers, form_page, persist_project, workspace
+from .drafts import make_version, read_draft
+from .examples import example, examples
+from .i18n import _
+from .overview_page import package_rows
 from .package_editor import ansible_documentation, editor, save_editor
 from .package_files import (
     SCAFFOLDS,
@@ -36,12 +32,12 @@ from .package_files import (
     checked_package,
     contained_file,
     package_root,
-    working_package,
     write_scaffold,
 )
-from .package_pages import file_list, file_tree, package_view, selected_file, shown_package, source_values
+from .package_pages import file_list, file_tree, package_view, selected_file, shown_package
+from .package_plans import rollout_page, version_page
 from .package_sync import commit_redirect, github_workspace, head_after, sync_destination, synced
-from .plans import read_plan, sign_plan
+from .plans import read_plan
 
 bp = Blueprint("packages", __name__)
 
@@ -58,26 +54,20 @@ def packages_page():
         git, git_error = local_status(GitRepo(repo, token), remote=remote), None
     except GitSyncError as exc:
         git, git_error = None, str(exc)
-    history = read_history(ws.path)
     present = {package.id for package in valid}
-    examples = [package for package in _examples() if package.id not in present]
-    # Each card leads to the step its package page shows (Workspace.package_status).
-    context = ws.status_context(git, history)
-    cards = [(package, ws.package_status(package, context)) for package in valid]
     return render_template(
         "packages.html",
         source_connected=True,
-        **source_values(ws),
-        cards=cards,
+        remote=remote,
+        rows=package_rows(ws, git, read_history(ws.path)),
         invalid=invalid,
-        examples=examples,
+        examples=[package for package in examples() if package.id not in present],
         git=git,
         git_error=git_error,
-        repo_path=repo,
     )
 
 
-@form_page("target.plan")
+@form_page("target.plan", "packages.release_plan")
 @bp.get("/packages/<package_id>")
 def package_page(package_id: str, **_plan_args):
     ws = workspace()
@@ -86,7 +76,7 @@ def package_page(package_id: str, **_plan_args):
     root = package_root(package_id, allow_missing=ws.installed_ref(package_id) is not None)
     package, broken = shown_package(ws, root, package_id)
     if package is None:
-        return render_template("package.html", broken=broken, package_id=package_id, **source_values(ws))
+        return render_template("package.html", broken=broken, package_id=package_id, remote=ws.remote)
     try:
         git = local_status(GitRepo(ws.repo, ws.token), remote=ws.remote)
     except GitSyncError:
@@ -112,7 +102,7 @@ def package_edit_page(package_id: str):
         files=files,
         file_tree=file_tree(root, files, required),
         required=required,
-        **source_values(ws),
+        remote=ws.remote,
         editor_file=editor_file,
         editor_content=editor_content,
         git_failed=request.args.get("git") == "failed",
@@ -125,7 +115,7 @@ def create_package():
     package_id, kind = _scaffold_form()
     root = workspace().require_repository() / "packages" / package_id
     if root.exists():
-        raise FormError(f"Ein Package {package_id} existiert bereits.", "create", "package_id")
+        raise FormError(_("Ein Package {id} existiert bereits.", id=package_id), "create", "package_id")
     write_scaffold(root, package_id, kind)
     return commit_redirect(f"Create {package_id} scaffold\n", f"/packages/{package_id}/edit", "created")
 
@@ -135,35 +125,28 @@ def _scaffold_form() -> tuple[str, str]:
     package_id = request.form.get("package_id", "").strip()
     kind = request.form.get("kind", "")
     if not SEGMENT.fullmatch(package_id) or package_id in {".", ".."}:
-        raise FormError("Package-ID: Buchstaben, Ziffern, Punkt, Binde- oder Unterstrich.", "create", "package_id")
+        raise FormError(_("Erlaubt sind Buchstaben, Ziffern, Punkt, Binde- und Unterstrich."), "create", "package_id")
     if kind not in SCAFFOLDS:
-        raise FormError("Typ muss Core oder App sein.", "create", "kind")
+        raise FormError(_("Bitte auswählen: {field}", field=_("Typ")), "create", "kind")
     return package_id, kind
 
 
 @bp.get("/packages/adopt/<example_id>")
 def adopt_preview(example_id: str):
-    source = _example(example_id)
+    source = example(example_id)
     if source is None:
         abort(404, "unknown package example")
-    return render_template("adopt_preview.html", package=source, files=file_list(source.path))
+    files = [(name, (source.path / name).read_text(encoding="utf-8")) for name in file_list(source.path)]
+    return render_template("adopt_preview.html", package=source, files=files)
 
 
 @bp.post("/project/examples/adopt")
 def adopt_package_example():
-    source = _example(request.form.get("package_id", ""))
+    source = example(request.form.get("package_id", ""))
     if source is None:
         abort(400, "unknown package example")
     package = adopt_example(source.path, workspace().require_repository())
     return commit_redirect(f"Adopt {package.id} example\n", f"/packages/{package.id}/edit", "adopted")
-
-
-def _examples() -> tuple[ModulePackage, ...]:
-    return discover_packages(Path(current_app.config["VPSMITH_EXAMPLES_DIR"]))
-
-
-def _example(example_id: str) -> ModulePackage | None:
-    return next((package for package in _examples() if package.id == example_id), None)
 
 
 @bp.post("/packages/<package_id>/files/create")
@@ -193,7 +176,7 @@ def delete_package_file(package_id: str):
     except (PackageError, OSError):
         kind = None
     if relative in required_files(kind):
-        abort(409, "Pflichtdateien können nicht gelöscht werden")
+        abort(409, "required files cannot be deleted")
     path.unlink()
     return commit_redirect(f"Delete {package_id}/{relative}\n", f"/packages/{package_id}/edit", "file-deleted")
 
@@ -228,7 +211,7 @@ def rebase_project():
     """Set the local commits GitHub lacks on top of its state, on request; a real conflict changes nothing."""
     destination, ws = sync_destination("/packages"), github_workspace()
     head = head_after(ws, rebase_onto_origin)
-    record_action(ws.path, "git-rebase", f"Lokale Commits auf den GitHub-Stand gesetzt und gepusht; Stand {head}.\n")
+    record_action(ws.path, "git-rebase", f"Put the local commits on top of GitHub and pushed them; now at {head}.\n")
     return synced(destination, "rebased")
 
 
@@ -236,7 +219,7 @@ def rebase_project():
 def unpublished_commits():
     """The local commits GitHub lacks, as a patch to keep before they are discarded."""
     ws = github_workspace()
-    name = f"{containers().current.name}-lokale-commits.patch"
+    name = f"{containers().current.name}-local-commits.patch"
     return Response(
         unpublished_patch(GitRepo(ws.require_repository(), ws.token)),
         mimetype="text/x-patch",
@@ -248,12 +231,10 @@ def unpublished_commits():
 def adopt_github_state():
     """Take GitHub's state and discard the local commits it lacks, after an explicit confirmation."""
     if request.form.get("confirm") != "yes":
-        raise FormError("Bestätige, dass deine lokalen Commits verworfen werden.", "sync", "confirm")
+        raise FormError(_("Bestätige, dass deine lokalen Commits verworfen werden."), "sync", "confirm")
     ws = github_workspace()
     head = head_after(ws, adopt_origin)
-    record_action(
-        ws.path, "git-adopt", f"GitHub-Stand übernommen, lokale Commits ohne GitHub verworfen; Stand {head}.\n"
-    )
+    record_action(ws.path, "git-adopt", f"Took the GitHub state and discarded the local commits; now at {head}.\n")
     return synced("/packages", "github-adopted")
 
 
@@ -271,43 +252,19 @@ def push_project():
 
 @bp.post("/project/release/<package_id>/plan")
 def release_plan(package_id: str):
+    """The review of the draft. The confirmation also installs it if the target can take it now.
+
+    The first install needs the values of the form on the package page. Without them, the review makes only the version.
+    """
     ws = workspace()
-    repo, token, remote = ws.require_repository(), ws.token, ws.remote
-    package = working_package(package_root(package_id), package_id)
-    git_repo = GitRepo(repo, token)
-    status = fetch_status(git_repo) if remote else local_status(git_repo, remote=False)
-    if not status.in_sync:
-        abort(409, "Speichere und synchronisiere alle Änderungen, bevor du eine Freigabe planst.")
-    commit = head_commit(git_repo)
-    source = ReleaseSource(git_repo, remote)
-    releases = list_releases(source, package.id)
-    version = planned_release_version(source, package.id)
-    old_tag = releases[-1][1] if releases else None
-    if not changed_files(git_repo, f"packages/{package.id}", base_ref=old_tag or ""):
-        abort(409, "Seit der letzten Freigabe gibt es keine Änderung an diesem Package.")
-    diff = diff_refs(git_repo, old_tag, commit, package.id)
-    # Without them safety points and restores run against running services (the contract cannot tell static data).
-    unstopped = bool(package.persistent_paths) and not all(
-        (package.path / "ansible" / f"{name}.yml").is_file() for name in ("stop", "start")
-    )
-    return render_template(
-        "release_plan.html",
-        package=package,
-        release_version=version,
-        diff=diff,
-        version_bump=version != package.version,
-        unstopped=unstopped,
-        previous_version=releases[-1][0] if releases else None,
-        plan_token=sign_plan(
-            {
-                "operation": "release",
-                "package_id": package.id,
-                "observed_version": package.version,
-                "release_version": version,
-                "commit": commit,
-            }
-        ),
-    )
+    draft = read_draft(ws, package_id)
+    if draft is None:
+        return redirect(f"/packages/{package_id}?done=unchanged")
+    git = local_status(GitRepo(ws.repo, ws.token), remote=ws.remote)
+    status = ws.package_status(draft.package, ws.status_context(git, read_history(ws.path)))
+    has_values = status.ref is not None or "form_name" in request.form
+    page = rollout_page if status.draft_inputs is not None and has_values else version_page
+    return render_template("review.html", **page(draft))
 
 
 @bp.post("/project/release/confirm")
@@ -316,22 +273,11 @@ def release_confirm():
     if request.form.get("confirmed") != "yes":
         abort(400, "release confirmation is required")
     ws = workspace()
-    repo, token, remote = ws.require_repository(), ws.token, ws.remote
-    if load_package(package_root(payload["package_id"])).version != payload.get("observed_version"):
-        abort(409, "Das Package hat sich seit dem Freigabe-Plan geändert. Plane die Freigabe neu.")
-    if local_status(GitRepo(repo, token), remote=remote).dirty:
-        abort(409, "Das Repository hat sich seit dem Freigabe-Plan geändert. Plane die Freigabe neu.")
-    package, tag = create_release(
-        ReleaseSource(GitRepo(repo, token), remote),
-        payload["package_id"],
-        expected_commit=payload.get("commit"),
-        release_version=payload.get("release_version"),
-    )
-    ws.release(package.id, package.version, tag)
-    text = f"Freigabe {tag} auf Commit {package.release_commit}.\n"
-    record_action(ws.path, "release", text, package=(package.id, package.version))
+    package = make_version(ws, payload["package_id"], version=payload["version"], commit=payload["commit"])
     persist_project()
-    return redirect(f"/packages/{package.id}?done=released&package={package.id}&version={package.version}")
+    # The first version of a Core belongs to the setup, which goes on with the server.
+    page = "/setup" if package.kind == "core" and ws.state.target is None else f"/packages/{package.id}"
+    return redirect(f"{page}?done=released&version={package.version}")
 
 
 # The views of the editor are in `package_editor`.

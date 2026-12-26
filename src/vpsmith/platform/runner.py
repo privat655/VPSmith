@@ -1,3 +1,4 @@
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -147,6 +148,10 @@ class _Record:
         return OperationResult(self.operation_id, self.operation, status, exit_code, log_path, error)
 
 
+# Ansible writes this line before the failure line of a task. It never has the result, thus no hidden value.
+TASK_ERROR = re.compile(r"\[ERROR\]: Task failed: (?:(?:Action|Module) failed: )?(.+)")
+
+
 @dataclass(slots=True)
 class _Output:
     """The output of a playbook. The log gets the redacted text, and `callback` gets it with long lines made short.
@@ -163,6 +168,9 @@ class _Output:
     last_line: str | None = None
     # The Ansible failure line tells the cause of a failure. The PLAY RECAP after it only counts the failures.
     failure_line: str | None = None
+    # The message of the failed task. The failure line has none when `no_log` hides the result, and an `assert`
+    # prints its result over more than one line.
+    failure_message: str | None = None
 
     def emit(self, raw: str) -> None:
         if self.withheld:
@@ -173,12 +181,18 @@ class _Output:
         stripped = shown.strip()
         if stripped:
             self.last_line = stripped
-        if stripped.startswith(("fatal:", "failed:")):
-            self.failure_line = stripped
+        self._note_failure(stripped)
         self.log.write(text)
         self.log.flush()
         if self.callback is not None:
             self.callback(shown)
+
+    def _note_failure(self, line: str) -> None:
+        if message := TASK_ERROR.match(line):
+            self.failure_message = message[1]
+        elif line.startswith(("fatal:", "failed:")):
+            hidden = line.endswith("=> {") or '"censored":' in line
+            self.failure_line = self.failure_message if hidden and self.failure_message else line
 
     def status(self, returncode: int) -> str:
         return "success" if returncode == 0 and not self.leaked else "failed"
@@ -210,7 +224,7 @@ def _operation_secrets(context: OperationContext, package: ModulePackage, operat
     """The secret values of the operation. A secrets recovery gets none."""
     if not package.secrets or operation == "export-secrets":
         return {}
-    return context.secret_loader(context.data_dir, (spec.id for spec in package.secrets))
+    return context.secret_loader(context.data_dir, package.id, (spec.id for spec in package.secrets))
 
 
 def _play(context: OperationContext, record: _Record, inputs: dict, secrets: dict) -> tuple[int, _Output]:

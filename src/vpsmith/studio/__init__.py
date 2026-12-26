@@ -10,7 +10,13 @@ from pathlib import Path
 
 import yaml
 from flask import Flask, render_template
-from werkzeug.exceptions import HTTPException, NotFound, RequestEntityTooLarge
+from werkzeug.exceptions import (
+    HTTPException,
+    InternalServerError,
+    MethodNotAllowed,
+    NotFound,
+    RequestEntityTooLarge,
+)
 
 from vpsmith.platform.ansible import AnsibleError
 from vpsmith.platform.backup import BackupError
@@ -23,9 +29,11 @@ from vpsmith.platform.runner import RunnerError
 from vpsmith.platform.secrets import SecretsError
 from vpsmith.platform.workspace import WorkspaceError
 
-from .common import FormError, form_page, form_rejected, local_time, op_label, status_label
+from .common import FormError, form_page, form_rejected
 from .guards import RequestGuard, deny_framing, lock_views, studio_hosts
+from .i18n import _, local_time, plural, size, translated, when
 from .shell import shell_context
+from .texts import op_label, status_label, step_hint, step_label
 
 PLATFORM_ERRORS = (
     (SecretsError, 400, "secret operation failed"),
@@ -56,13 +64,13 @@ def versions(root: Path) -> str:
         try:
             return metadata.version(name)
         except metadata.PackageNotFoundError:
-            return "fehlt"
+            return "missing"
 
     try:
         pins = yaml.safe_load((root / "requirements.yml").read_text(encoding="utf-8"))["collections"]
         general = next(item["version"] for item in pins if item["name"] == "community.general")
     except (OSError, yaml.YAMLError, KeyError, TypeError, StopIteration):
-        general = "unbekannt"
+        general = "unknown"
     return f"VPSmith {installed('vpsmith')} · ansible-core {installed('ansible-core')} · community.general {general}"
 
 
@@ -134,9 +142,10 @@ def _register_pages(app: Flask) -> None:
     app.register_blueprint(target_bp)
     app.register_blueprint(packages_bp)
     app.register_blueprint(backup_bp)
-    app.jinja_env.filters["op_label"] = op_label
-    app.jinja_env.filters["status_label"] = status_label
-    app.jinja_env.filters["local_time"] = local_time
+    app.jinja_env.globals.update(_=_, plural=plural, step_label=step_label, step_hint=step_hint)
+    app.jinja_env.filters.update(
+        op_label=op_label, status_label=status_label, translated=translated, local_time=local_time, when=when, size=size
+    )
     app.register_error_handler(FormError, form_rejected)
     for exception, code, message in PLATFORM_ERRORS:
         app.register_error_handler(exception, _platform_error(message, code))
@@ -144,12 +153,14 @@ def _register_pages(app: Flask) -> None:
 
 
 def _http_error(error: HTTPException):
-    """The error page of an HTTP error. An unknown page and a request that is too large get a text of their own."""
+    """The error page of an HTTP error. An unknown page, a request that is too large and a crash get their own text."""
     message = error.description
-    if error.code == NotFound.code and error.description == NotFound.description:
-        message = "Diese Seite gibt es nicht."
+    if message in {NotFound.description, MethodNotAllowed.description}:
+        message = "This page does not exist."
+    elif message == InternalServerError.description:
+        message = "Studio had an internal error. The Studio log has the details."
     elif error.code == RequestEntityTooLarge.code:
-        message = f"Die Anfrage ist zu groß: höchstens {FORM_FIELD_LIMIT // (1024 * 1024)} MiB je Formularfeld."
+        message = f"The request is too large: at most {FORM_FIELD_LIMIT // (1024 * 1024)} MiB per form field."
     return render_template("error.html", message=message, code=error.code), error.code
 
 

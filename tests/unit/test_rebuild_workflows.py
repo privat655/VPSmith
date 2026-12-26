@@ -42,7 +42,7 @@ class RebuildWorkflowTests(unittest.TestCase):
 
     def create(self, released):
         if released.id == "core-x":
-            raise BackupError("core-x ließ sich vor dem Sicherheitspunkt nicht stoppen")
+            raise BackupError("core-x did not stop before the backup")
         self.created.append(released.id)
 
     def test_an_ordinary_target_allows_updates_and_safety_points(self):
@@ -51,15 +51,15 @@ class RebuildWorkflowTests(unittest.TestCase):
 
     def test_a_rebuilt_target_gets_the_core_and_then_each_installed_version_back_first(self):
         self.record("bootstrap", "core-x")
-        with self.assertRaisesRegex(WorkspaceError, "zuerst den Core core-x"):
+        with self.assertRaisesRegex(WorkspaceError, "install the Core core-x first"):
             workflows.check_apply(self.project, package("app-y"))
-        with self.assertRaisesRegex(WorkspaceError, "installierte Version 1.0.0 von core-x"):
+        with self.assertRaisesRegex(WorkspaceError, "install version 1.0.0 of core-x"):
             workflows.check_apply(self.project, package("core-x", "1.1.0", kind="core"))
-        with self.assertRaisesRegex(WorkspaceError, "läuft auf diesem Ziel noch nicht"):
+        with self.assertRaisesRegex(WorkspaceError, "does not run there yet"):
             workflows.check_snapshot(self.project, "core-x")
         workflows.check_apply(self.project, package("core-x", kind="core"))
         self.record("apply", "core-x")
-        with self.assertRaisesRegex(WorkspaceError, "installierte Version 1.0.0 von app-y"):
+        with self.assertRaisesRegex(WorkspaceError, "install version 1.0.0 of app-y"):
             workflows.check_apply(self.project, package("app-y", "2.0.0"))
         workflows.check_apply(self.project, package("app-y"))
         workflows.check_snapshot(self.project, "core-x")
@@ -70,7 +70,7 @@ class RebuildWorkflowTests(unittest.TestCase):
             lambda: workflows.check_apply(self.project, package("core-x", kind="core")),
             lambda: workflows.check_snapshot(self.project, "core-x"),
         ):
-            with self.assertRaisesRegex(WorkspaceError, "Bootstrap"):
+            with self.assertRaisesRegex(WorkspaceError, "connection to the server"):
                 check()
 
     def test_alle_sichern_saves_every_package_with_data_and_names_the_failures(self):
@@ -79,7 +79,7 @@ class RebuildWorkflowTests(unittest.TestCase):
         self.assertEqual(self.created, ["app-y"])  # a failing Core does not stop the app
         self.assertEqual((outcome.status, outcome.retry_action), ("failed", "/internal-snapshots"))
         self.assertIn("core-x", outcome.error)
-        self.assertTrue(any("nicht stoppen" in line for line in lines))
+        self.assertTrue(any("did not stop" in line for line in lines))
         self.project.installed_release = lambda package_id: package(package_id, paths=())
         self.created.clear()
         self.assertEqual(workflows.snapshot_all(self.project, lines.append).status, "success")
@@ -88,7 +88,7 @@ class RebuildWorkflowTests(unittest.TestCase):
     def test_alle_sichern_keeps_the_safety_point_of_a_package_that_does_not_run_again(self):
         def ailing(released):
             if released.id == "app-y":
-                raise SnapshotUnhealthy("app-y 1.0.0 bestand die Prüfung nicht; der Sicherheitspunkt bleibt.")
+                raise SnapshotUnhealthy("app-y 1.0.0 did not pass its check; the backup stays.")
             self.created.append(released.id)
 
         self.project.backups = lambda emit=None: SimpleNamespace(create=ailing)
@@ -96,8 +96,8 @@ class RebuildWorkflowTests(unittest.TestCase):
         outcome = workflows.snapshot_all(self.project, lines.append)
         self.assertEqual(self.created, ["core-x"])
         self.assertEqual((outcome.status, outcome.partial, outcome.retry_action), ("failed", True, None))
-        self.assertEqual(outcome.error, "gesichert, aber Neustart oder Prüfung fehlgeschlagen: app-y")
-        self.assertTrue(any("der Sicherheitspunkt bleibt" in line for line in lines))
+        self.assertEqual(outcome.error, "backed up, but the restart or the check failed: app-y")
+        self.assertTrue(any("the backup stays" in line for line in lines))
         # A safety point that could not be made at all outweighs one that was made.
         self.project.backups = lambda emit=None: SimpleNamespace(
             create=lambda released: (self.create(released), ailing(released))
@@ -108,7 +108,7 @@ class RebuildWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             outcome.error,
-            "Sicherheitspunkt fehlgeschlagen: core-x; gesichert, aber Neustart oder Prüfung fehlgeschlagen: app-y",
+            "Backup failed: core-x; backed up, but the restart or the check failed: app-y",
         )
 
     def test_moving_the_connection_needs_a_known_host_key_and_a_working_new_connection(self):
@@ -116,14 +116,14 @@ class RebuildWorkflowTests(unittest.TestCase):
         self.project.target, self.project.retarget = old, mock.Mock()
         with mock.patch.object(workflows, "run_playbook") as ping:
             with mock.patch.object(workflows, "known_host_fingerprints", return_value=()):
-                with self.assertRaisesRegex(WorkspaceError, "kein Host-Key bekannt"):
+                with self.assertRaisesRegex(WorkspaceError, "No host key is known"):
                     workflows.move_connection(self.project, new, lambda line: None)
             ping.assert_not_called()  # nothing reaches the new address without a key to compare
             ping.return_value = SimpleNamespace(returncode=255)
             with mock.patch.object(workflows, "known_host_fingerprints", return_value=("SHA256:known",)):
                 outcome = workflows.move_connection(self.project, new, lambda line: None)
         self.assertEqual((outcome.status, outcome.exit_code), ("failed", 255))
-        self.assertIn("behält die bisherige", outcome.error)
+        self.assertIn("keeps the current", outcome.error)
         self.project.retarget.assert_not_called()
 
     def test_alle_pruefen_reports_an_unloadable_release_and_still_checks_the_others(self):
@@ -136,8 +136,8 @@ class RebuildWorkflowTests(unittest.TestCase):
         with mock.patch.object(workflows, "direct_operation", side_effect=direct):
             outcome = workflows.validate_all(self.project, [package("app-y")], lines.append, unavailable=("core-x",))
         self.assertEqual(checked, [("app-y", "validate")])
-        self.assertEqual((outcome.status, outcome.error), ("failed", "Prüfung fehlgeschlagen: core-x"))
-        self.assertTrue(any("core-x: Freigabe nicht verfügbar, nicht prüfbar" in line for line in lines))
+        self.assertEqual((outcome.status, outcome.error), ("failed", "Check failed: core-x"))
+        self.assertTrue(any("core-x: version not available, cannot check it" in line for line in lines))
 
 
 if __name__ == "__main__":

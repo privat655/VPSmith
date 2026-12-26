@@ -415,7 +415,7 @@ class BackupStore:
     @staticmethod
     def _validate_manifest_dict(raw: object) -> dict:
         try:
-            raw = upgrade_document(raw, INTERNAL_SNAPSHOT_SCHEMA, SNAPSHOT_STEPS, "Der Sicherheitspunkt")
+            raw = upgrade_document(raw, INTERNAL_SNAPSHOT_SCHEMA, SNAPSHOT_STEPS, "The backup")
         except FormatError as exc:
             raise BackupError(str(exc)) from exc
         if not _has_manifest_schema(raw):

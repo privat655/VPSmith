@@ -67,8 +67,8 @@ class GitConflictError(GitSyncError):
 
     def __init__(self, files: tuple[str, ...]):
         super().__init__(
-            f"Konflikt in {', '.join(files) or 'unbekannten Dateien'}; Studio hat nichts geändert. Lade deine Commits "
-            "als Patch herunter, übernimm den GitHub-Stand und trage deine Änderung danach erneut ein."
+            f"Conflict in {', '.join(files) or 'unknown files'}; Studio changed nothing. Download your commits as a "
+            "patch, take the GitHub state and then make your change again."
         )
         self.files = files
 
@@ -183,7 +183,7 @@ def verify_repository_access(username, repository, token, execute=run) -> None:
         _Step("GitHub repository access check", timeout=REMOTE_TIMEOUT),
     )
     if tuple((result.stdout or "").split()) not in _WRITE_ACCESS:
-        raise GitSyncError("Das GitHub-Repository muss privat sein und Schreibzugriff erlauben.")
+        raise GitSyncError("The GitHub repository must be private and allow write access.")
 
 
 def commit_changes(repo: GitRepo, message, *, push: bool) -> str:
@@ -198,8 +198,8 @@ def commit_changes(repo: GitRepo, message, *, push: bool) -> str:
     if behind:
         # Studio never merges: the commit waits until the administrator rebases it or takes GitHub's state.
         raise GitBehindError(
-            "Lokal gespeichert. GitHub enthält neuere Commits; der Push wartet, bis du unter Packages nachziehst "
-            "oder den GitHub-Stand übernimmst."
+            "Saved locally. GitHub has newer commits; the push waits until you put your commits on top of them "
+            "or take the GitHub state."
         )
     if push:
         _git(repo, ["push", "origin", "HEAD"], operation="Git push")
@@ -313,7 +313,7 @@ def synchronize(repo: GitRepo) -> GitStatus:
     status = _status(repo, remote=True)
     if status.ahead and status.behind:
         raise GitSyncError(
-            "Lokaler und GitHub-Stand weichen ab. Ziehe deine Commits unter Packages nach oder übernimm den GitHub-Stand."
+            "The local state and GitHub differ. Put your commits on top of GitHub or take the GitHub state."
         )
     if status.behind:
         _git(repo, ["pull", "--ff-only", "origin", status.branch], operation="Git fast-forward pull")
@@ -367,16 +367,14 @@ def _clean_remote_status(repo: GitRepo) -> tuple[GitRepo, GitStatus]:
     _fetch(repo)
     status = _status(repo, remote=True)
     if status.dirty:
-        raise GitSyncError("Speichere zuerst alle Dateien.")
+        raise GitSyncError("Save all files first.")
     tagged = _git(
         repo,
         ["tag", "--list", "vpsmith/*", "--merged", "HEAD", "--no-merged", f"origin/{status.branch}"],
         operation="Git release tag check",
     ).stdout.split()
     if tagged:
-        raise GitSyncError(
-            f"Der Freigabe-Tag {tagged[0]} hängt an einem Commit, der nicht auf GitHub ist; nichts geändert."
-        )
+        raise GitSyncError(f"The version tag {tagged[0]} is on a commit that is not on GitHub; nothing changed.")
     return repo, status
 
 
@@ -732,14 +730,14 @@ def _lines(completed) -> list[str]:
 
 def _validate_repository(username, repository) -> None:
     if not _matches(_USERNAME, username) or "--" in username:
-        raise GitSyncError("Ungültiger GitHub-Benutzername.")
+        raise GitSyncError("Invalid GitHub user name.")
     if not _matches(_REPOSITORY, repository) or repository in {".", ".."}:
-        raise GitSyncError("Ungültiger Repository-Name.")
+        raise GitSyncError("Invalid repository name.")
 
 
 def _validate_token(token) -> None:
     if not _is_token(token):
-        raise GitSyncError("Eine GitHub-PAT ist erforderlich.")
+        raise GitSyncError("A GitHub token is required.")
 
 
 def _is_token(value) -> bool:

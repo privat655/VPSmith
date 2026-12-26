@@ -306,11 +306,11 @@ class ReleaseFlowIntegrationTests(unittest.TestCase):
         commit_changes(GitRepo(mirror, TOKEN), "Remote change\n", push=True)
 
         write_package(self.repo, "local-core", "1.0.0")
-        with self.assertRaisesRegex(GitBehindError, "Lokal gespeichert"):
+        with self.assertRaisesRegex(GitBehindError, "Saved locally"):
             commit_changes(GitRepo(self.repo, TOKEN), "Local change\n", push=True)
         status = local_status(GitRepo(self.repo, TOKEN), remote=True)
         self.assertEqual((status.ahead, status.behind, status.dirty), (1, 1, False))
-        with self.assertRaisesRegex(GitSyncError, "weichen ab"):
+        with self.assertRaisesRegex(GitSyncError, "GitHub differ"):
             synchronize(GitRepo(self.repo, TOKEN))  # a fast-forward cannot keep the two sides
 
         rebase_onto_origin(GitRepo(self.repo, TOKEN))

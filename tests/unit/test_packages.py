@@ -5,10 +5,12 @@ from pathlib import Path
 import yaml
 
 from vpsmith.platform.manifest import (
+    InputSpec,
     PackageError,
     adopt_example,
     discover_packages,
     load_package,
+    matches,
     resolve_inputs,
     working_packages,
 )
@@ -159,6 +161,28 @@ class InputContractTests(unittest.TestCase):
                 write_package(root, manifest)
                 with self.assertRaisesRegex(PackageError, "default"):
                     load_package(root / "default-core")
+
+    def test_a_pattern_belongs_to_a_text_that_a_person_enters_and_covers_the_whole_text(self):
+        def loaded(**changes):
+            with tempfile.TemporaryDirectory() as tmp:
+                write_package(Path(tmp), {**CORE_MANIFEST, **changes})
+                return load_package(Path(tmp) / "core-test")
+
+        entered = {"id": "domain", "type": "string", "pattern": "[a-z]+"}
+        password = {"id": "password", "source": "user", "pattern": ".{12,}"}
+        package = loaded(inputs=[entered], secrets=[password])
+        [domain], [secret] = package.inputs, package.secrets
+        self.assertEqual([matches(domain, value) for value in ("abc", "abc1", "")], [True, False, False])
+        self.assertEqual([matches(secret, value) for value in ("long enough!", "short")], [True, False])
+        self.assertTrue(matches(InputSpec("free", "string", False), "anything"))
+        for changes, error in (
+            ({"inputs": [{**entered, "pattern": "["}]}, "not a valid regular expression"),
+            ({"inputs": [{**entered, "default": "A"}]}, "default does not match its pattern"),
+            ({"inputs": [{**entered, "type": "integer"}]}, "only allowed for string inputs and user secrets"),
+            ({"secrets": [{**password, "source": "generated"}]}, "only allowed for string inputs and user secrets"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(PackageError, error):
+                loaded(**changes)
 
     def test_valid_boolean_and_choice_defaults_pass(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vpsmith"
-version = "1.4.2"
+version = "1.5.0"
 description = "Local VPSmith Studio managing encrypted VPS projects with Git-based packages"
 requires-python = ">=3.12"
 dependencies = [
@@ -24,7 +24,7 @@ station = ["ansible-core==2.20.10"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"vpsmith.studio" = ["templates/*.html", "static/*.css", "static/*.js", "static/vendor/*"]
+"vpsmith.studio" = ["de.json", "en.json", "templates/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/vendor/*"]
 
 [tool.ruff]
 target-version = "py312"

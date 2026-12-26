@@ -176,6 +176,7 @@ def local_release(project, repo, package_id):
 def authorized_client(app):
     """A test client holding the Studio access cookie, as after opening the printed link."""
     client = app.test_client()
+    client.environ_base["HTTP_ACCEPT_LANGUAGE"] = "de"  # the tests read the German UI
     for domain in ("localhost", "127.0.0.1", "::1", "vpsmith.localhost"):  # the test client scopes cookies by Host
         client.set_cookie("vpsmith_access", app.config["VPSMITH_ACCESS_KEY"], domain=domain)
     return client

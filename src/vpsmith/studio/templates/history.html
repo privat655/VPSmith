@@ -1,44 +1,29 @@
 {% extends "base.html" %}
-{% block title %}Aktivitäten{% endblock %}
+{% set active_area = "activity" %}
+{% block title %}{{ _("Verlauf") }}{% endblock %}
 {% block content %}
-  <h1>Aktivitäten</h1>
-  <form class="inline" method="get" action="/history">
-    <label>Package <select name="package"><option value="">alle</option>{% for id in package_ids %}<option value="{{ id }}" {{ 'selected' if id == package_filter }}>{{ id }}</option>{% endfor %}</select></label><button class="secondary small">Filtern</button></form>
-  <section>
-    <table class="cards">
-      <thead>
-        <tr>
-          <th>Zeit</th>
-          <th>Package</th>
-          <th>Aktion</th>
-          <th>Ergebnis</th>
-          <th>Exit</th>
-          <th>Dauer</th>
-          <th>Protokoll</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for entry, steps in rows %}
-          <tr>
-            <td><time datetime="{{ entry.finished_at }}">{{ entry.finished_at|local_time }}</time></td>
-            <td data-label="Package">{% if entry.package_id == 'project' %}—{% else %}{{ entry.package_id }} {{ entry.package_version }}{% endif %}</td>
-            <td data-label="Aktion">{{ entry.operation|op_label }}{% if steps %}
-              <details><summary>{{ steps|length }} {{ 'Schritt' if steps|length == 1 else 'Schritte' }}</summary><ol class="steps">{% for step in steps %}<li>{{ step.operation|op_label }} {{ step.package_id }} {{ step.package_version }} · <span class="{{ 'danger' if step.status == 'failed' }}">{{ step.status|status_label }}</span> · <a href="/logs/{{ step.operation_id }}">Protokoll</a></li>{% endfor %}</ol></details>{% endif %}</td>
-            <td data-label="Ergebnis" class="{{ 'danger' if entry.status == 'failed' else ('warn' if entry.status == 'partial') }}">{{ entry.status|status_label }}{% if entry.error %} <small>{{ entry.error }}</small>{% endif %}</td>
-            <td data-label="Exit">{{ entry.exit_code if entry.exit_code is not none else '—' }}</td>
-            <td data-label="Dauer">{{ entry.duration_seconds ~ ' s' if entry.duration_seconds is not none else '—' }}</td>
-            <td><a href="/logs/{{ entry.operation_id }}">Protokoll anzeigen</a></td>
-          </tr>
-        {% else %}
-          <tr>
-            <td colspan="7">Noch keine Operationen.{% if package_filter %} <a href="/history">Filter zurücksetzen</a>{% endif %}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% if page > 1 or older %}
-      {% set filter = '&package=' ~ (package_filter|urlencode) if package_filter else '' %}
-      <p class="inline">{% if page > 1 %}<a href="/history?seite={{ page - 1 }}{{ filter }}">Neuere Aktivitäten</a>{% endif %}{% if older %} <a href="/history?seite={{ page + 1 }}{{ filter }}">Ältere Aktivitäten</a>{% endif %}</p>
+  <div class="head">
+    <h1>{{ _("Verlauf") }}</h1>
+    {% if package_ids|length > 1 %}
+      <form class="actions" method="get" action="/history" data-autosubmit>
+        <select name="package" aria-label="Package"><option value="">{{ _("Alle Packages") }}</option>{% for id in package_ids %}<option value="{{ id }}" {{ 'selected' if id == package_filter }}>{{ id }}</option>{% endfor %}</select><button>{{ _("Filtern") }}</button></form>
     {% endif %}
-  </section>
+  </div>
+  <ul class="rows history">
+    {% for entry, steps in rows %}
+      <li class="{{ 'bad' if entry.status == 'failed' else 'hot' if entry.status == 'partial' }}">
+        <time datetime="{{ entry.finished_at }}">{{ entry.finished_at|local_time }}</time>
+        <strong>{{ entry.operation|op_label }}</strong>
+        {% set about = [entry.package_id ~ ' ' ~ entry.package_version if entry.package_id != 'project', entry.status|status_label if entry.status != 'success', _("Exit-Code {code}", code=entry.exit_code) if entry.exit_code, entry.duration_seconds ~ ' s' if entry.duration_seconds] %}
+        <span>{{ about|select|join(', ') }}{% if entry.error %}<small>{{ entry.error|translated }}</small>{% endif %}
+          {% if steps %}<details><summary>{{ plural(steps|length, "1 Schritt", "{count} Schritte") }}</summary><ol>{% for step in steps %}<li class="{{ 'bad' if step.status == 'failed' }}">{{ step.operation|op_label }} {{ step.package_id }} {{ step.package_version }}, {{ step.status|status_label }} <a href="/logs/{{ step.operation_id }}">{{ _("Protokoll") }}</a></li>{% endfor %}</ol></details>{% endif %}</span>
+        <a href="/logs/{{ entry.operation_id }}">{{ _("Protokoll") }}</a></li>
+    {% else %}
+      <li>{{ _("Noch nichts passiert.") }}{% if package_filter %} <a href="/history">{{ _("Filter zurücksetzen") }}</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% if page > 1 or older %}
+    {% set filter = '&package=' ~ (package_filter|urlencode) if package_filter else '' %}
+    <div class="actions">{% if page > 1 %}<a class="button" href="/history?seite={{ page - 1 }}{{ filter }}">{{ _("Neuere") }}</a>{% endif %}{% if older %}<a class="button" href="/history?seite={{ page + 1 }}{{ filter }}">{{ _("Ältere") }}</a>{% endif %}</div>
+  {% endif %}
 {% endblock %}

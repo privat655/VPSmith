@@ -3,7 +3,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 InputValue = str | int | bool
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 HOST_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -64,16 +64,16 @@ def target_host(value: object, error: type[Exception] = ModelError) -> str:
     host reaches Ansible and OpenSSH as a connection value.
     """
     if not isinstance(value, str) or not 0 < len(value) <= MAX_HOST_LENGTH:
-        raise error("Host/IP fehlt oder ist zu lang.")
+        raise error("The address is missing or too long.")
     labels = value.removesuffix(".").split(".")
-    if not (_is_plain_ip_address(value) or all(HOST_LABEL.fullmatch(label) for label in labels)):
-        raise error("Host/IP ist kein gültiger Hostname und keine IP-Adresse.")
+    if not (is_ip_address(value) or all(HOST_LABEL.fullmatch(label) for label in labels)):
+        raise error("The address is not a valid host name or IP address.")
     return value
 
 
 def ssh_user(value: object, error: type[Exception] = ModelError) -> str:
     if not isinstance(value, str) or not SSH_USER.fullmatch(value):
-        raise error("Der SSH-Benutzer enthält ungültige Zeichen.")
+        raise error("The SSH user has invalid characters.")
     return value
 
 
@@ -278,7 +278,7 @@ def _segment(value: object, name: str) -> str:
     return text
 
 
-def _is_plain_ip_address(value: str) -> bool:
+def is_ip_address(value: str) -> bool:
     if "%" in value:
         return False
     try:

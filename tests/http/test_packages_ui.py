@@ -18,43 +18,39 @@ from vpsmith.studio import create_app
 class WorkbenchTests(PackageTestBase):
     def test_list_page_shows_pipeline_card(self):
         page = self.client.get("/packages").text
-        self.assert_contains(page, "demo-app", 'href="/packages/demo-app/edit">Bearbeiten</a>', "Freigabe planen")
-        self.assert_contains(page, Absent("Werkstatt"), Absent("PAT prüfen"))
+        self.assert_contains(page, 'href="/packages/demo-app">Demo</a>', "<strong>neu</strong>", "Version anlegen")
 
     def test_list_page_flags_changed_files(self):
         self.tag_head("1.0.0")
         self.write_package(manifest=MODULE.format(version="1.0.0") + "# local edit\n")
-        self.assertIn("1 Datei(en) noch nicht freigegeben", self.client.get("/packages").text)
+        self.assert_page("/packages", '<li class="hot"><span>Entwurf</span><strong>1 Datei geändert</strong>')
 
     def test_detail_and_edit_pages_split_workbench(self):
         detail = self.client.get("/packages/demo-app").text
-        self.assert_contains(detail, "Arbeitsstand", "Letzte Freigabe", "Installiert", "Version freigeben")
-        self.assert_contains(detail, 'href="/packages/demo-app/edit">Bearbeiten</a>', 'id="naechster-schritt"')
-        self.assert_contains(detail, "Noch keine Freigaben", Absent('id="editor-form"'), Absent("Package-Vertrag"))
+        self.assert_contains(detail, "<span>Entwurf</span>", "<span>Version</span>", "<span>Server</span>")
+        self.assert_contains(detail, 'href="/packages/demo-app/edit">Bearbeiten</a>', "Version anlegen")
+        self.assert_contains(detail, "noch keine", Absent('id="editor-form"'))
         edit = self.client.get("/packages/demo-app/edit").text
         self.assert_contains(
             edit,
             'data-path="module.yaml"',
             "<summary>ansible</summary>",
             'data-path="ansible/apply.yml" data-deletable="0">apply.yml</a>',
-            Absent("Package-Vertrag"),
-            Absent("Pflichtdatei"),
             'id="editor-form"',
             "/static/package-workbench.js",
             'id="workbench-splitter"',
             'id="history-toggle"',
             ">Speichern</button>",
-            Absent("Speichern = Commit"),
-            'title="Speichern (Strg+S)"',
+            'title="Strg+S"',
             'action="/project/release/demo-app/plan"',
-            'href="/packages/demo-app">Schließen</a>',
-            "Datei anlegen",
+            'href="/packages/demo-app">Demo</a>',
+            "Neue Datei",
         )
 
     def test_workbench_release_history_and_diff_page(self):
         self.tag_release("1.0.0", "r1")
         self.tag_release("1.0.1", "r2")
-        self.assert_page("/packages/demo-app", "1.0.0", "1.0.1", "Diff 1.0.0 → 1.0.1", "vpsmith/demo-app/1.0.1")
+        self.assert_page("/packages/demo-app", "release-diff?old=1.0.0&amp;new=1.0.1", "vpsmith/demo-app/1.0.1")
         self.assertIn("demo-app", self.client.get("/packages/demo-app/release-diff?old=&new=1.0.0").text)
         self.assert_response(self.client.get("/packages/demo-app/release-diff?old=1.0.0&new=1.0.1"), 200, "1.0.0")
         missing = self.client.get("/packages/demo-app/release-diff?old=9.9.9&new=1.0.1")
@@ -63,8 +59,8 @@ class WorkbenchTests(PackageTestBase):
     def test_package_page_points_to_target_setup_when_no_target_exists(self):
         self.tag_release("1.0.0", "r1")
         page = self.client.get("/packages/demo-app").text
-        self.assert_contains(page, "Ziel-VPS verbinden", 'href="/setup"', Absent("Freigabe erforderlich"))
-        self.assert_contains(page, "<span>Ziel</span>", "offen")
+        self.assert_contains(page, "Installieren kannst du, sobald der Server verbunden ist.", 'href="/setup"')
+        self.assert_contains(page, "nicht installiert", Absent('id="install"'))
 
     def test_create_and_delete_optional_file(self):
         response = self.post_form("/packages/demo-app/files/create", path="ansible/extra.yml")
@@ -93,17 +89,18 @@ class WorkbenchTests(PackageTestBase):
         (required.parent / "alias.yml").symlink_to(required.name)
         self.assertEqual(self.post_form("/packages/demo-app/files/delete", path="ansible/alias.yml").status_code, 400)
         self.assertTrue(required.is_file())
-        self.assert_page("/packages/demo-app/edit", 'title="Nicht im Browser bearbeitbar">alias.yml</span>')
+        self.assert_page("/packages/demo-app/edit", '<span class="tree-file-disabled">alias.yml</span>')
 
     def test_broken_package_is_visible_and_repairable(self):
         (self.repo / "packages/demo-app/module.yaml").write_text("schema: 99\n", encoding="utf-8")
-        self.assert_page("/packages", "Ungültige Packages", "module.yaml reparieren")
+        self.assert_page("/packages", "newer VPSmith version (format 99)", "module.yaml bearbeiten")
         detail = self.client.get("/packages/demo-app").text
-        self.assert_contains(detail, "Package-Definition ungültig", 'href="/packages/demo-app/edit">Bearbeiten</a>')
+        self.assert_contains(
+            detail, "newer VPSmith version (format 99)", 'href="/packages/demo-app/edit">Dateien bearbeiten</a>'
+        )
         self.assertNotIn('id="editor-form"', detail)
         edit = self.client.get("/packages/demo-app/edit").text
-        self.assert_contains(edit, "Package-Definition ungültig", 'data-file="module.yaml"', "schema: 99")
-        self.assertNotIn("Package-Vertrag", edit)
+        self.assert_contains(edit, "newer VPSmith version (format 99)", 'data-file="module.yaml"', "schema: 99")
         self.assertEqual(self.post_form("/packages/demo-app/files/delete", path="ansible/apply.yml").status_code, 409)
 
     def test_an_invalid_working_manifest_keeps_the_installed_release_operable(self):
@@ -112,7 +109,7 @@ class WorkbenchTests(PackageTestBase):
         saved = self.post_form("/editor/demo-app/module.yaml", content="schema: 99\n", format="json")
         self.assertEqual(saved.status_code, 200)
         page = self.client.get("/packages/demo-app").text
-        self.assert_contains(page, "Package-Definition ungültig", 'action="/target/demo-app/validate"')
+        self.assert_contains(page, "newer VPSmith version (format 99)", 'action="/target/demo-app/validate"')
         self.assert_contains(page, 'action="/target/demo-app/plan/remove"', 'action="/internal-snapshots/demo-app"')
         self.assert_contains(
             page, "Konfiguration ändern", 'value="saved value"', Absent('action="/project/release/demo-app/plan"')
@@ -124,14 +121,14 @@ class WorkbenchTests(PackageTestBase):
         self.tag_release("1.0.0", "release")
         self.install("1.0.0", applied=("1.0.0",))
         shutil.rmtree(self.repo / "packages/demo-app")
-        self.assert_page("/packages/demo-app", "Package-Definition ungültig", 'action="/target/demo-app/validate"')
+        self.assert_page("/packages/demo-app", "package directory does not exist", 'action="/target/demo-app/validate"')
 
     def test_manifest_id_mismatch_stays_in_repair_only_mode(self):
         self.write_package(manifest=MODULE.format(version="1.0.0").replace("id: demo-app", "id: other-app"))
 
         page = self.client.get("/packages/demo-app").text
 
-        self.assert_contains(page, "Package-Definition ungültig", "package id must match its directory name")
+        self.assert_contains(page, "package id must match its directory name")
 
     def test_release_plan_and_confirmation_reject_manifest_id_change(self):
         token = self.plan_release()
@@ -154,21 +151,21 @@ class WorkbenchTests(PackageTestBase):
         self.assertIn("vpsmith/demo-app/1.0.0", tags)
         self.assertEqual(git("remote", cwd=self.repo).stdout.strip(), "")
         self.assertTrue((self.project / "releases/demo-app/1.0.0/.vpsmith-release.json").is_file())
-        action = read_history(self.project)[-1]  # "Aktivitäten" names the release
+        action = read_history(self.project)[-1]  # "Verlauf" names the release
         self.assertEqual(
             (action["operation"], action["package_id"], action["package_version"]), ("release", "demo-app", "1.0.0")
         )
-        self.assertIn("Freigabe vpsmith/demo-app/1.0.0 auf Commit", (self.project / action["log_path"]).read_text())
+        self.assertIn("Version vpsmith/demo-app/1.0.0 on commit", (self.project / action["log_path"]).read_text())
 
     def test_release_plan_warns_when_persistent_data_has_no_stop_and_start(self):
         with_data = MODULE.format(version="1.0.0").replace("persistent_paths: []", "persistent_paths: [/srv/demo-app]")
         self.write_package(manifest=with_data)
         git("commit", "-am", "data", cwd=self.repo)
-        self.assertIn("Persistente Daten ohne", self.post_form("/project/release/demo-app/plan").text)
+        self.assertIn("Ohne stop.yml und start.yml", self.post_form("/project/release/demo-app/plan").text)
         self.write_playbooks("stop", "start")
         self.commit("stop and start")
         page = self.post_form("/project/release/demo-app/plan").text
-        self.assert_contains(page, "freigeben", Absent("Persistente Daten ohne"))
+        self.assert_contains(page, "Version 1.0.0 anlegen", Absent("Ohne stop.yml und start.yml"))
 
     def change_after_the_plan(self, change):
         """Change the package after the release plan: a tracked file, a staged file or a new file."""
@@ -200,12 +197,14 @@ class WorkbenchTests(PackageTestBase):
         self.assertIn("0.1.0", page)
         duplicate = self.post_form("/packages/create", package_id="my-app", kind="core")
         self.assert_response(
-            duplicate, 400, "Ein Package my-app existiert bereits.", 'value="my-app" placeholder="mein-package"'
+            duplicate, 400, "Ein Package my-app existiert bereits.", 'value="my-app" placeholder="my-package"'
         )
         self.assertRegex(duplicate.text, r'<option value="core" selected>')
 
     def test_adopt_preview_then_adopt_jumps_to_edit_page(self):
-        self.assert_response(self.client.get("/packages/adopt/n8n-podman"), 200, "Beispiel übernehmen")
+        self.assert_response(
+            self.client.get("/packages/adopt/n8n-podman"), 200, "Übernehmen", "ansible/apply.yml</summary>"
+        )
         response = self.post_form("/project/examples/adopt", package_id="n8n-podman")
         self.assert_redirect(response, "/packages/n8n-podman/edit?done=adopted")
         self.assertIn("Beispiel übernommen", self.client.get(response.headers["Location"]).text)
@@ -288,7 +287,7 @@ class WorkbenchTests(PackageTestBase):
         self.tag_head("1.0.0")
         self.save_target(host="203.0.113.10", bootstrap_complete=True, core=release_ref("core-x"))
         response = self.post_form("/target/demo-app/plan/apply", version="1.0.0")
-        self.assert_response(response, 400, "Pflicht-Secret fehlt: token.")
+        self.assert_response(response, 400, "Bitte ausfüllen: token")
         self.assertIn('name="secret_token" autocomplete="new-password" required aria-invalid="true"', response.text)
 
     def test_a_card_leads_to_the_step_of_its_package_page(self):
@@ -296,9 +295,9 @@ class WorkbenchTests(PackageTestBase):
         other = release_ref("core-z")  # the core of demo-app is core-x
         self.save_target(host="203.0.113.10", bootstrap_complete=True, core=other)
         card = self.client.get("/packages").text
-        self.assertIn('href="/packages/demo-app#naechster-schritt">Core erforderlich</a>', card)
-        self.assertNotIn("installieren", card)  # the card used to offer what the page refuses
-        self.assertIn("<h2>Core erforderlich</h2>", self.client.get("/packages/demo-app").text)
+        self.assertIn('href="/packages/demo-app">Ansehen</a>', card)
+        self.assertNotIn("Installieren", card)  # the card used to offer what the page refuses
+        self.assert_page("/packages/demo-app", "Diese App braucht zuerst den Core core-x.", Absent('id="install"'))
 
     def test_editor_save_redirects_to_edit_page(self):
         response = self.post_form("/editor/demo-app/module.yaml", content=MODULE.format(version="1.0.0"))
@@ -312,19 +311,17 @@ class WorkbenchTests(PackageTestBase):
             response = self.post_form("/editor/demo-app/module.yaml", content=MODULE.format(version="1.0.1"))
         self.assertEqual(response.status_code, 302)
         self.assertIn("git=failed", response.headers["Location"])
-        self.assertIn("Git-Speicherung fehlgeschlagen", self.client.get(response.headers["Location"]).text)
+        self.assertIn("Der Commit ist fehlgeschlagen.", self.client.get(response.headers["Location"]).text)
 
     def test_saved_edit_after_release_offers_next_release(self):
         self.tag_release("1.0.0", "r1")
         saved = self.post_form("/editor/demo-app/ansible/apply.yml", content="---\n- name: changed\n", format="json")
         self.assertEqual(saved.status_code, 200)
-        self.assertIn("Freigabe planen", self.client.get("/packages/demo-app").text)
+        self.assertIn("Änderung ansehen", self.client.get("/packages/demo-app").text)
         plan = self.post_form("/project/release/demo-app/plan")
         self.assertEqual(plan.status_code, 200)
         page = plan.text
-        self.assert_contains(page, "<code>version: 1.0.0</code> → <code>version: 1.0.1</code>", "1.0.0 → 1.0.1")
-        self.assert_contains(page, "data-diff-review", "Alle aufklappen")
-        self.assertEqual(page.count('form="release-form"'), 2)
+        self.assert_contains(page, "1 Datei geändert", "1.0.0 → 1.0.1", "data-diff-review", "Version 1.0.1 anlegen")
 
     def test_symlinked_package_root_cannot_escape_workbench(self):
         (self.repo / "packages/escape").symlink_to(self.project, target_is_directory=True)
@@ -333,14 +330,14 @@ class WorkbenchTests(PackageTestBase):
 
     def test_package_navigation_never_waits_for_remote_refresh(self):
         self.enable_github_remote()
-        with mock.patch("vpsmith.studio.routes_packages.fetch_status", side_effect=GitSyncError("offline")) as refresh:
+        with mock.patch("vpsmith.studio.drafts.fetch_status", side_effect=GitSyncError("offline")) as refresh:
             listing = self.client.get("/packages")
             detail = self.client.get("/packages/demo-app")
             edit = self.client.get("/packages/demo-app/edit")
         refresh.assert_not_called()
         for response in (listing, detail, edit):
             self.assertEqual(response.status_code, 200, response.request.path)
-        for response, part in ((listing, "demo-app"), (detail, "Arbeitsstand"), (edit, 'id="editor-form"')):
+        for response, part in ((listing, "demo-app"), (detail, "Entwurf"), (edit, 'id="editor-form"')):
             self.assertIn(part, response.text)
 
     def test_github_editor_save_and_history_use_the_local_repository(self):
@@ -350,9 +347,7 @@ class WorkbenchTests(PackageTestBase):
         self.assertTrue(saved.get_json()["pushed"])
         self.assertIn("version: 1.0.1", git("show", "main:packages/demo-app/module.yaml", cwd=self.bare).stdout)
         page = self.client.get("/packages/demo-app/edit").text
-        self.assert_contains(
-            page, 'data-source-kind="github"', ">Speichern</button>", Absent("Speichern = Commit &amp; Push")
-        )
+        self.assert_contains(page, 'action="/project/sync/rebase"', ">Speichern</button>")
         with remote_git_fails(AssertionError, "remote Git in file history"):
             history = self.client.get("/editor/demo-app/module.yaml?format=json&history=1")
             revision = history.get_json()["history"][-1]["commit"]
@@ -366,11 +361,15 @@ class WorkbenchTests(PackageTestBase):
         saved = self.post_form("/editor/demo-app/module.yaml", content=MODULE.format(version="1.0.1"))
         self.assertIn("git=behind", saved.headers["Location"])
         edit = self.client.get(saved.headers["Location"]).text
-        self.assert_contains(edit, "<strong>Lokal gespeichert.</strong>", "Auf GitHub-Stand nachziehen")
+        self.assert_contains(
+            edit, "Lokal gespeichert. Auf GitHub liegen neuere Commits.", "Meine Commits auf den GitHub-Stand setzen"
+        )
         self.assertIn("version: 1.0.1", git("show", "main:packages/demo-app/module.yaml", cwd=self.repo).stdout)
         self.assertIn("version: 1.0.0", git("show", "main:packages/demo-app/module.yaml", cwd=self.bare).stdout)
         listing = self.client.get("/packages").text
-        self.assert_contains(listing, "Lokale Commits und GitHub weichen ab.", 'href="/project/sync/unpublished.patch"')
+        self.assert_contains(
+            listing, "Deine Commits und GitHub weichen voneinander ab.", 'href="/project/sync/unpublished.patch"'
+        )
 
         rebased = self.post_form("/project/sync/rebase", next="/packages/demo-app/edit", file="module.yaml")
         self.assert_location(rebased, "/packages/demo-app/edit?file=module.yaml&done=rebased")
@@ -379,7 +378,7 @@ class WorkbenchTests(PackageTestBase):
         on_github = git("show", "main:packages/demo-app/module.yaml", cwd=self.bare).stdout
         self.assertIn("version: 1.0.1", on_github)
         self.assertIn("edited elsewhere", (self.repo / "packages/demo-app/ansible/remove.yml").read_text())
-        self.assert_page("/packages?done=rebased", "Deine Commits liegen jetzt hinter dem GitHub-Stand")
+        self.assert_page("/packages?done=rebased", "Deine Commits liegen jetzt auf dem GitHub-Stand.")
 
     def test_a_real_conflict_changes_nothing_and_github_state_is_taken_only_when_confirmed(self):
         self.enable_github_remote()
@@ -390,11 +389,11 @@ class WorkbenchTests(PackageTestBase):
         local = self.head()
 
         conflict = self.post_form("/project/sync/rebase")
-        self.assert_response(conflict, 400, "Konflikt in packages/demo-app/module.yaml; Studio hat nichts geändert.")
+        self.assert_response(conflict, 400, "Konflikt in packages/demo-app/module.yaml. Studio hat nichts geändert.")
         self.assert_untouched(local)
 
         patch = self.client.get("/project/sync/unpublished.patch")
-        self.assertEqual(patch.headers["Content-Disposition"], "attachment; filename=pkg-lokale-commits.patch")
+        self.assertEqual(patch.headers["Content-Disposition"], "attachment; filename=pkg-local-commits.patch")
         self.assertIn("+version: 1.0.1", patch.text)
         refused = self.post_form("/project/sync/adopt")
         self.assertEqual(refused.status_code, 400)
@@ -416,26 +415,16 @@ class WorkbenchTests(PackageTestBase):
         for action, form in (("/project/sync/rebase", {}), ("/project/sync/adopt", {"confirm": "yes"})):
             with self.subTest(action=action):
                 response = self.post_form(action, **form)
-                self.assert_response(response, 400, "Freigabe-Tag vpsmith/demo-app/1.0.1 hängt an einem Commit")
+                self.assert_response(response, 400, "Der Tag vpsmith/demo-app/1.0.1 liegt auf einem Commit")
                 self.assertEqual(self.head(), local)
 
     def test_workbench_css_is_wide_resizable_and_stacks_on_small_screens(self):
         self.assert_page(
             "/static/studio.css",
-            "html{scrollbar-gutter:stable}main{margin:0;padding:1.5rem}",
-            Absent("max-width:960px"),
-            Absent("calc(100vw - 2rem)"),
-            "grid-template-columns:minmax(220px,var(--tree-width)) 9px minmax(520px,1fr)",
-            "@media (max-width:56rem)",
-            ".workbench-splitter{display:none}",
-            ".workbench-editor .CodeMirror{height:60vh;min-height:0}",
-            # The page scrolls as usual. The tree and the editor scroll in a row with the height of the viewport.
-            Absent("overflow:hidden}body:has(.package-edit)"),
-            Absent("body:has(.package-edit){height:100vh"),
-            ".package-edit .workbench{grid-template-rows:calc(100vh - 7rem)}",
-            ".package-edit .workbench-editor .CodeMirror{height:auto;flex:1;min-height:20rem}",
-            # Each entry of the navigation keeps the width of its bold text. Thus no entry moves when the area changes.
-            ".shell-nav a::after{content:attr(data-label);font-weight:600;height:0;visibility:hidden",
+            "main.wide{max-width:96rem}",
+            "grid-template-columns:minmax(180px,var(--tree-width)) 9px minmax(480px,1fr)",
+            "@media (max-width:56rem){.workbench{display:block}.workbench-splitter{display:none}",
+            ".workbench .CodeMirror{height:60vh}",
         )
         script = self.client.get("/static/package-workbench.js")
         self.assert_response(script, 200, "vpsmith.workbench.treeWidth", "restore-revision")
@@ -455,8 +444,8 @@ class WorkbenchTests(PackageTestBase):
         self.assertIn('id="next-action"', self.client.get("/target").text)
         with mock.patch("vpsmith.studio.routes_target.fetch_status", side_effect=GitSyncError("offline")):
             card = self.post_form("/project/github/status").get_json()["action_html"]
-        self.assertIn('<section class="next-action" id="next-action">', card)  # the script swaps this section
-        self.assertIn("GitHub nicht erreichbar", card)
+        self.assertIn('<div id="next-action">', card)  # the script swaps this part
+        self.assertIn("GitHub ist nicht erreichbar.", card)
 
     def test_main_navigation_never_contacts_github(self):
         self.enable_github_remote()
@@ -492,7 +481,7 @@ class WorkbenchTests(PackageTestBase):
         self.install("1.0.0", applied=())
         started = []
 
-        def start_stream(title, task, *, package, **_):
+        def start_stream(operation, task, *, package):
             started.append(package)
             return "started", 303
 
@@ -508,8 +497,8 @@ class WorkbenchTests(PackageTestBase):
             # Installing another version still verifies it freshly against GitHub.
             planned = self.post_form("/target/demo-app/plan/apply", version="1.0.1")
         self.assertEqual(reapplied.status_code, 200, reapplied.text)
-        self.assertIn("Änderung anwenden", reapplied.text)
-        self.assert_response(planned, 404, "Freigabe nicht verfügbar")
+        self.assertIn("Änderungen anwenden", reapplied.text)
+        self.assert_response(planned, 404, "Version nicht verfügbar")
         tagged = git("rev-parse", "vpsmith/demo-app/1.0.0^{commit}", cwd=self.repo).stdout.strip()
         self.assertEqual({package.release_commit for package in started}, {tagged})
 
@@ -517,11 +506,11 @@ class WorkbenchTests(PackageTestBase):
         self.tag_release("1.0.0", "release")
         self.tag_release("1.0.1", "next release")
         self.install("1.0.1", applied=("1.0.0", "1.0.1"))
-        self.assert_page("/packages/demo-app", "<strong>Zurück auf 1.0.0</strong>", "Konfiguration ändern")
+        self.assert_page("/packages/demo-app", "<summary>Zurück auf 1.0.0</summary>", "Konfiguration ändern")
         planned = self.post_form("/target/demo-app/plan/apply", version="1.0.0", form_name="back")
         self.assertEqual(planned.status_code, 200, planned.text)
-        self.assert_contains(planned.text, "Zurück auf 1.0.0", "wieder auf 1.0.1 aktualisieren")
-        self.assertNotIn("Sicherheitspunkt (interner Snapshot)", planned.text)
+        self.assert_contains(planned.text, "Demo zurück auf 1.0.0", "wieder auf 1.0.1 aktualisieren")
+        self.assertNotIn("Daten sichern", planned.text)
 
     def test_a_package_with_data_goes_back_by_restore_instead(self):
         for version in ("1.0.0", "1.0.1"):
@@ -549,15 +538,15 @@ class WorkbenchTests(PackageTestBase):
             back = self.post_form("/target/demo-app/plan/apply", version="1.0.0", form_name="back")
             ahead = self.post_form("/target/demo-app/plan/apply", version="1.0.2")
         self.assertEqual(back.status_code, 200, back.text)
-        self.assertIn("Zurück auf 1.0.0", back.text)
+        self.assertIn("Demo zurück auf 1.0.0", back.text)
         self.assertEqual(ahead.status_code, 404)  # a version that never ran here still needs GitHub
 
     def test_alle_pruefen_starts_although_one_installed_release_cannot_be_loaded(self):
         self.save_target(host="203.0.113.5", bootstrap_complete=True, apps=(release_ref("demo-app"),))
         started = []
 
-        def start_stream(title, task, **_):
-            started.append(title)
+        def start_stream(operation, task):
+            started.append(operation)
             return "started", 303
 
         with (
@@ -566,7 +555,7 @@ class WorkbenchTests(PackageTestBase):
         ):
             response = self.post_form("/target/validate-all")
         self.assertEqual(response.status_code, 303)
-        self.assertEqual(started, ["Alle Packages prüfen"])
+        self.assertEqual(started, ["validate-all"])
 
     def test_dashboard_refresh_fetches_new_release_tags_and_keeps_tags_deleted_on_github(self):
         self.enable_github_remote()
@@ -592,8 +581,8 @@ class WorkbenchTests(PackageTestBase):
             git("tag", "--delete", tag, cwd=self.repo)  # only a tag missing locally needs a repair
             detail = self.client.get("/packages/demo-app")
             listing = self.client.get("/packages")
-        self.assertNotIn("Freigabe reparieren", operable.text)
-        self.assert_response(detail, 200, "Freigabe reparieren", Absent("Erneut pushen"))
+        self.assertNotIn("Der Tag einer Version fehlt", operable.text)
+        self.assert_response(detail, 200, "Der Tag einer Version fehlt im Repository.", Absent("Erneut pushen"))
         self.assertNotIn('action="/project/release/demo-app/plan"', listing.text)
 
     def test_dashboard_refresh_serializes_close_and_rechecks_busy_state(self):
@@ -646,19 +635,17 @@ class WorkbenchTests(PackageTestBase):
     def test_form_fields_keep_checkboxes_compact_and_require_missing_secrets(self):
         template = self.app.jinja_env.from_string(
             '{% from "_macros.html" import input_fields, secret_fields %}'
-            "{{ input_fields(inputs, {}) }}{{ secret_fields(secrets) }}"
+            "{{ input_fields(inputs, {}, 'form') }}{{ secret_fields(secrets, 'form') }}"
         )
         html = template.render(
             inputs=[SimpleNamespace(id="enabled", type="boolean", label="Aktiv", default=False, help=None)],
             secrets=[{"spec": SimpleNamespace(id="token", label="Token", help=None), "required": True}],
         )
-        self.assertIn('<label class="check"><input type="checkbox" name="input_enabled"', html)
+        self.assertIn('<span>Aktiv</span><input type="checkbox" name="input_enabled"', html)
         self.assertRegex(html, r'name="secret_token"[^>]*required')
         css = self.client.get("/static/studio.css").text
-        # A checkbox never shrinks below 20px, next to any amount of text.
-        self.assertIn('input[type="checkbox"],input[type="radio"]{width:1.25rem;height:1.25rem;margin:0;flex:none', css)
-        self.assertIn(".check{display:grid;grid-template-columns:1.25rem 1fr;gap:.6rem;align-items:start", css)
-        self.assertNotIn("check-line", css)
+        # A checkbox never shrinks, next to any amount of text.
+        self.assertRegex(css, r'input\[type="checkbox"\],input\[type="radio"\]\{width:1\.15rem;[^}]*flex:none')
 
 
 class LinkedDataDirectoryTests(StudioTestBase):

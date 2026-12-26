@@ -25,6 +25,15 @@ def test_the_production_versions_have_fixtures():
     assert "1.0.0" in [fixture.name for fixture in FIXTURES]
 
 
+def _secrets_in_use(workspace: Workspace) -> list[str]:
+    """The secret ids of the installed packages. Raise `SecretsError` if the project has no value for one of them."""
+    ids = []
+    for ref in workspace.installed:
+        package = workspace.observe(ref.id, ref.version)
+        ids += load_secrets(workspace.path, ref.id, (spec.id for spec in package.secrets))
+    return ids
+
+
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda fixture: fixture.name)
 def test_a_project_of_a_production_version_opens_and_works(fixture, tmp_path):
     missing = [tool for tool in ("age", "age-keygen", "git", "tar", "zstd") if shutil.which(tool) is None]
@@ -51,7 +60,7 @@ def test_a_project_of_a_production_version_opens_and_works(fixture, tmp_path):
             workspace.release(ref.id, ref.version, ref.release_tag).release_commit
             == expected["releases"][ref.release_tag]
         )
-    assert sorted(load_secrets(opened.path, expected["secrets"])) == expected["secrets"]
+    assert sorted(_secrets_in_use(workspace)) == expected["secrets"]
     history = (opened.path / "history" / "operations.jsonl").read_text().splitlines()
     assert len(history) == expected["history"]
 

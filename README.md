@@ -1,43 +1,50 @@
 # VPSmith
 
-Mit VPSmith richtest du einen VPS ein, aktualisierst Apps und stellst sie samt Daten auf einem neuen Server wieder her. Die Weboberfläche läuft lokal und steuert den VPS mit Ansible über SSH.
+VPSmith sets up a VPS, updates its apps and brings them back with their data on a new server. The web interface runs on your computer and controls the VPS with Ansible over SSH. It is available in English and German and starts in the language of your browser.
 
-Pro Server verwaltet VPSmith Studio ein verschlüsseltes Projekt. Änderungen an Packages speicherst du in Git. Erst wenn du eine Version freigibst und den Installationsplan bestätigst, wendet Studio sie auf dem Server an.
+VPSmith Studio keeps one encrypted project per server. Changes to packages are saved in Git. Nothing changes on the server until you have reviewed and confirmed it.
 
-## Studio installieren
+## Install Studio
 
-Installiere Studio auf deinem Rechner mit **Ubuntu 26.04 LTS (amd64)**. Du brauchst Git, Internetzugang und ein normales Benutzerkonto mit `sudo`.
+Install Studio on your computer with **Ubuntu 26.04 LTS (amd64)**. You need Git, internet access and a normal user account with `sudo`.
 
 ```sh
-git clone --branch v1.4.2 https://github.com/privat655/VPSmith.git
+git clone --branch v1.5.0 https://github.com/privat655/VPSmith.git
 cd VPSmith
 bash deploy/vpsmith install
 ~/.local/bin/vpsmith start
 ```
 
-Öffne den Link aus dem Terminal auf demselben Rechner, falls der Browser nicht automatisch startet. Mit `~/.local/bin/vpsmith stop` beendest du Studio und verschlüsselst das offene Projekt wieder.
+If the browser does not open by itself, open the link from the terminal on the same computer. `~/.local/bin/vpsmith stop` stops Studio and encrypts the open project again.
 
-## n8n auf einem neuen VPS installieren
+## Install n8n on a new VPS
 
-Der [Core](packages-examples/core-ubuntu26-podman/) richtet Rootless Podman, Caddy und Authelia ein. Das [n8n-Package](packages-examples/n8n-podman/) installiert n8n mit PostgreSQL. Ersetze `example.org` durch deine Domain.
+The [Core](packages-examples/core-ubuntu26-podman/) sets up rootless Podman, Caddy and Authelia. The [n8n package](packages-examples/n8n-podman/) installs n8n with PostgreSQL. Replace `example.org` with your domain.
 
-1. Lege ein Projekt an und wähle **Lokales Git verwenden**. Die [Package-Quelle](docs/betrieb.md#package-quelle) legst du einmal pro Projekt fest.
-2. Wähle unter **Core aus Beispielen übernehmen** das Beispiel **Ubuntu 26.04 + Podman**. Klicke im Editor auf **Freigabe planen** und bestätige die Version.
-3. Trage unter **Einrichtung** das Ziel `vps.example.org` und die Basisdomain `example.org` ein. Erstelle beim Anbieter einen VPS mit Ubuntu 26.04 (amd64) und der von Studio erzeugten Cloud-init.
-4. Lege für `vps.example.org`, `auth.example.org` und `n8n.example.org` je einen A-Record mit der IPv4-Adresse des VPS an. Erlaube beim Anbieter SSH (TCP 22) von deinem Rechner sowie HTTP und HTTPS (TCP 80 und 443).
-5. Wähle **Verbinden & prüfen**. Wende anschließend den Core über die **Übersicht** an.
-6. Übernimm unter **Packages** das Beispiel **n8n**, gib die Version frei und wende sie mit dem Hostnamen `n8n.example.org` an.
+1. Create a project. The **setup** guides you through five steps.
+2. **Source:** choose **Store locally**, or connect a private GitHub repository. You choose this once per project.
+3. **Core:** take **Ubuntu 26.04 + Podman**.
+4. **Server:** enter the server address `vps.example.org` and the base domain `example.org`.
+5. **Connect:** create a VPS with Ubuntu 26.04 (amd64) at your provider and paste the cloud-init. Allow SSH (TCP 22) from your computer, and HTTP and HTTPS (TCP 80 and 443). Add one A record each for `vps.example.org`, `auth.example.org` and `n8n.example.org` with the IPv4 address of the VPS. Then choose **Check connection**.
+6. **Install:** enter a password for Authelia, review the install and confirm it.
+7. Open **Packages**, view the example **n8n** and choose **Use this**. Then open the package, enter the host name `n8n.example.org`, review the install and confirm it.
 
-Öffne `https://n8n.example.org`. Melde dich zuerst bei Authelia an, um zu n8n zu gelangen.
+Open `https://n8n.example.org`. Log in to Authelia first to reach n8n.
 
-## Daten sichern
+## Change and update
 
-Die **Projektdatei** enthält Git-Verlauf, SSH-Schlüssel, Secrets und den Schlüssel für die Backups. Die **Sicherheitspunkte** enthalten die Daten der einzelnen Packages. Für eine Wiederherstellung brauchst du beides und das Projektpasswort.
+Edit the files of a package and choose **Save and review**. The review shows the changed files and each step on the server. One confirmation creates the new version, backs up the data, installs the version and checks it. **Change configuration** on the page of a package changes addresses, passwords and other values without a new version.
 
-Wähle unter **Sicherungen** zuerst **Alle sichern** und dann **Projektdatei exportieren**. Kopiere den Export und `~/.local/share/vpsmith/backups/` auf einen anderen Datenträger. Verwahre das Passwort getrennt.
+## Back up your data
 
-## Dokumentation
+The **project file** has the Git history, SSH keys, secrets and the key to the backups. The **backups** have the data of each package. To restore, you need both and the project password.
 
-- [Sicherungen und Wiederherstellung](docs/sicherungen.md)
-- [Studio betreiben und aktualisieren](docs/betrieb.md)
-- [Eigene Packages, Entwicklung und Tests](docs/entwicklung.md)
+Open **Backups**, choose **Back up all** and then **Export**. Copy the export and `~/.local/share/vpsmith/backups/` to another disk. Keep the password separately.
+
+## Documentation
+
+These guides are in German.
+
+- [Backups and restore](docs/sicherungen.md)
+- [Run and update Studio](docs/betrieb.md)
+- [Your own packages, development and tests](docs/entwicklung.md)

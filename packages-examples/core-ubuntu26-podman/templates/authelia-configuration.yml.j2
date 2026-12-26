@@ -1,6 +1,11 @@
 server:
   address: tcp://0.0.0.0:9091
   disable_healthcheck: true
+  # Forward auth hands Authelia the cookies and the full URL of the App request. An OAuth callback (the code of
+  # Microsoft alone is about 2 KB) overflows the default buffer of 4 KB and fails with 431.
+  buffers:
+    read: 16384
+    write: 16384
   endpoints:
     authz:
       forward-auth:
@@ -21,6 +26,8 @@ access_control:
       policy: one_factor
 
 session:
+  # One name per base domain (vars.yml): several servers can share a parent domain.
+  name: "{{ core_session_cookie }}"
   cookies:
     - domain: "{{ base_domain }}"
       authelia_url: "https://auth.{{ base_domain }}"

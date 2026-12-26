@@ -1,3 +1,10 @@
+{% macro anvil() %}<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M4 20h13v-4h43v6c-10 1-17 6-19 13v6h7v8H18v-8h7v-6C15 34 6 29 4 20Z"/></svg>{% endmacro %}
+{% macro language_switch(page) %}
+  <form class="lang" method="post" action="/language" data-busy-ok role="group" aria-label="{{ _('Sprache') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ page }}">
+    <button name="language" value="de" lang="de" aria-pressed="{{ 'true' if language == 'de' else 'false' }}">Deutsch</button><button name="language" value="en" lang="en" aria-pressed="{{ 'true' if language == 'en' else 'false' }}">English</button>
+  </form>
+{% endmacro %}
 {# Form errors: a rejected form renders again; its summary and the failing field are marked. #}
 {% macro form_errors(name) %}
   {% if form_error and form_error.form == name %}
@@ -5,69 +12,99 @@
     <script>document.getElementById({{ (name ~ '-error')|tojson }}).focus()</script>
   {% endif %}
 {% endmacro %}
-{% macro field_attrs(form_name, name) -%}
+{# Opens the <details> of a rejected form. #}
+{% macro failed(name) %}{{ 'open' if form_error and form_error.form == name }}{% endmacro %}
+{% macro invalid_attrs(form_name, name) -%}
   {%- if form_error and form_error.form == form_name and form_error.field == name %} aria-invalid="true" aria-describedby="{{ form_name }}-error"{% endif -%}
 {%- endmacro %}
 {% macro refill(form_name, name, default='') -%}
   {{- form.get(name, default) if form_error and form_error.form == form_name else default -}}
 {%- endmacro %}
 {% macro text_field(form_name, label, name, default='', type='text', hint=None, attrs='') %}
-  {% set invalid = form_error and form_error.form == form_name and form_error.field == name %}
-  <label class="field{{ ' invalid' if invalid }}">{{ label }}<input type="{{ type }}" name="{{ name }}" value="{{ refill(form_name, name, default) if type != 'password' else '' }}"{{ field_attrs(form_name, name) }} {{ attrs|safe }}>{% if hint %}<small>{{ hint }}</small>{% endif %}</label>
+  <label class="field"><span>{{ label }}</span><input type="{{ type }}" name="{{ name }}" value="{{ refill(form_name, name, default) if type != 'password' else '' }}"{{ invalid_attrs(form_name, name) }} {{ attrs|safe }}>{% if hint %}<small>{{ hint }}</small>{% endif %}</label>
 {% endmacro %}
-{# A checkbox with text: fixed 20px box aligned to the first line; the whole row is the target. #}
-{% macro check(name, text, value='yes', checked=False, consequence=False, required=False, form_name=None, hint=None) %}
-  {% set invalid = form_name and form_error and form_error.form == form_name and form_error.field == name %}
-  <label class="check{{ ' consequence' if consequence }}{{ ' invalid' if invalid }}"><input type="checkbox"{% if name %} name="{{ name }}" value="{{ value }}"{% endif %} {% if checked %}checked{% endif %} {% if required %}required{% endif %}{{ field_attrs(form_name, name) if form_name }}><span>{{ text }}</span>{% if hint %}<small>{{ hint }}</small>{% endif %}</label>
+{# A checkbox with text; the whole row is the target. #}
+{% macro check(name, text, checked=False, required=False, form_name=None) %}
+  <label class="check"><input type="checkbox" name="{{ name }}" value="yes" {% if checked %}checked{% endif %} {% if required %}required{% endif %}{{ invalid_attrs(form_name, name) if form_name }}><span>{{ text }}</span></label>
 {% endmacro %}
-{% macro input_fields(inputs, values, form_name=None) %}
+{# A form with one button and no visible field. #}
+{% macro post(action, label, fields={}, kind='', confirm=None) %}
+  <form method="post" action="{{ action }}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}>
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">{% for name, value in fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<button class="{{ kind }}">{{ label }}</button></form>
+{% endmacro %}
+{# The inputs of a package. The names and the help come from module.yaml and are not translated. #}
+{% macro input_fields(inputs, values, form_name) %}
   {% for input in inputs %}
     {% set name = 'input_' ~ input.id %}
-    {% set current = values.get(input.id) if values and input.id in values else none %}
-    {% set effective = current if current is not none else input.default %}
-    {% set effective = refill(form_name, name, effective if effective is not none else '') if form_name and input.type != 'boolean' else effective %}
+    {% set saved = values[input.id] if input.id in values and values[input.id] is not none else input.default %}
     {% if input.type == 'boolean' %}
-      {{ check(name, input.label or input.id, 'true', effective, hint=input.help) }}
+      <label class="field"><span>{{ input.label or input.id }}</span><input type="checkbox" name="{{ name }}" value="true" {% if saved %}checked{% endif %}>{% if input.help %}<small>{{ input.help }}</small>{% endif %}</label>
     {% else %}
-      {% set invalid = form_name and form_error and form_error.form == form_name and form_error.field == name %}
-      <label class="field{{ ' invalid' if invalid }}"><span>{{ input.label or input.id }}{% if input.required %} <span class="badge warn">Pflicht</span>{% endif %}</span>{% if input.type == 'choice' %}<select name="{{ name }}" {% if input.required %}required{% endif %}{{ field_attrs(form_name, name) if form_name }}>{% for choice in input.choices %}<option value="{{ choice }}" {% if choice == effective %}selected{% endif %}>{{ choice }}</option>{% endfor %}</select>{% else %}<input {% if input.type == 'integer' %}type="number"{% endif %} name="{{ name }}" value="{{ effective if effective is not none else '' }}" {% if input.required %}required{% endif %}{{ field_attrs(form_name, name) if form_name }}>{% endif %}{% if input.help %}<small>{{ input.help }}</small>{% endif %}</label>
+      {% set shown = refill(form_name, name, saved if saved is not none else '') %}
+      <label class="field"><span>{{ input.label or input.id }}</span>
+        {%- if input.type == 'choice' %}<select name="{{ name }}" {% if input.required %}required{% endif %}{{ invalid_attrs(form_name, name) }}>{% for choice in input.choices %}<option value="{{ choice }}" {% if choice == shown %}selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
+        {%- else %}<input {% if input.type == 'integer' %}type="number"{% endif %} name="{{ name }}" value="{{ shown }}" {% if input.required %}required{% endif %}{{ invalid_attrs(form_name, name) }}>{% endif %}
+        {%- if input.help %}<small>{{ input.help }}</small>{% endif %}</label>
     {% endif %}
   {% endfor %}
 {% endmacro %}
-{% macro secret_fields(secrets, form_name=None) %}
-  {% if secrets %}
-    <h3>Secrets</h3>
-    <div class="form-grid">
-      {% for row in secrets %}
-        {% set name = 'secret_' ~ row.spec.id %}
-        {% set invalid = form_name and form_error and form_error.form == form_name and form_error.field == name %}
-        <label class="field{{ ' invalid' if invalid }}"><span>{{ row.spec.label or row.spec.id }}{% if row.required %} <span class="badge warn">Pflicht</span>{% endif %}</span>{% if not row.required %}<small>Bereits gespeichert. Leer lassen, um den Wert zu behalten.</small>{% endif %}{% if row.spec.help %}<small>{{ row.spec.help }}</small>{% endif %}<input type="password" name="{{ name }}" autocomplete="new-password" {% if row.required %}required{% endif %}{{ field_attrs(form_name, name) if form_name }}></label>
-      {% endfor %}
-    </div>
-  {% endif %}
+{% macro secret_fields(rows, form_name) %}
+  {% for row in rows %}
+    {% set name = 'secret_' ~ row.spec.id %}
+    <label class="field"><span>{{ row.spec.label or row.spec.id }}</span><input type="password" name="{{ name }}" autocomplete="new-password" {% if row.required %}required{% else %}placeholder="{{ _('gespeichert, leer lassen') }}"{% endif %}{{ invalid_attrs(form_name, name) }}>{% if row.spec.help %}<small>{{ row.spec.help }}</small>{% endif %}</label>
+  {% endfor %}
 {% endmacro %}
-{# An apply form of a package page: version picks the release, form_name the form a rejection marks. #}
-{% macro apply_form(package, values, label, secrets=None, form_name='apply', primary=True) %}
-  <form method="post" action="/target/{{ package.id }}/plan/apply">
+{# A form with the values of a package that leads to the review. form_name is the form that a rejection marks. #}
+{% macro package_form(action, package, values, secrets, form_name, label, kind='main') %}
+  <form method="post" action="{{ action }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="version" value="{{ package.version }}">
     <input type="hidden" name="form_name" value="{{ form_name }}">
     {{ form_errors(form_name) }}
-    <div class="form-grid">{{ input_fields(package.inputs, values, form_name) }}</div>
-    {{ secret_fields(secrets, form_name) }}<button class="{{ 'primary' if primary else 'secondary' }}">{{ label }}</button></form>
+    {{ input_fields(package.inputs, values, form_name) }}
+    {{ secret_fields(secrets, form_name) }}
+    <div class="actions"><button class="{{ kind }}">{{ label }}</button></div></form>
 {% endmacro %}
-{# An adopted VPS may run an older release: its first apply can start from that one (overview.adopting). #}
-{% macro version_choice(package_id, releases, current) %}
-  <form class="inline" method="get" action="/packages/{{ package_id }}">
-    <label class="field">Version, die auf dem VPS läuft<select name="version">{% for version, _tag in releases|reverse %}<option{% if version == current %} selected{% endif %}>{{ version }}</option>{% endfor %}</select><small>Die erste Anwendung übernimmt dann den Bestand, statt ihn zu aktualisieren.</small></label>
-    <button class="secondary small">Version wählen</button></form>
+{# The way of a package from its draft to the server (rail.py). The mark and the text carry the tone, not only the color. #}
+{% macro rail(stops) %}
+  {% if stops %}
+    <ol class="rail">{% for label, value, tone in stops %}<li class="{{ tone }}"><span>{{ label }}</span><strong>{{ value }}</strong></li>{% endfor %}</ol>
+  {% endif %}
 {% endmacro %}
-{% macro station_list(items) %}
-  <ol class="stations">
-    {% for station in items %}
-      <li class="{{ station.status }}">{{ station.label if station.status == 'done' else station.action }}{% if station.status != 'done' and station.href %} · <a href="{{ station.href }}">öffnen</a>{% endif %}</li>
-    {% endfor %}
-  </ol>
+{# The one button of a package row or page: the step of the package (overview.package_step). #}
+{% macro package_action(row, kind='') %}
+  {% set status, page = row.status, '/packages/' ~ row.id %}
+  {% if not status %}
+    <a class="button {{ kind }}" href="{{ page }}">{{ _("Ansehen") }}</a>
+  {% elif status.step == 'release' and not row.ref and status.draft_inputs is not none or status.step == 'apply' and not row.ref %}
+    <a class="button {{ kind }}" href="{{ page }}#install">{{ _("Installieren") }}</a>
+  {% elif status.step == 'release' %}
+    {{ post('/project/release/' ~ row.id ~ '/plan', _("Änderung ansehen") if status.releases else _("Version anlegen"), kind=kind) }}
+  {% elif status.step == 'apply' %}
+    {{ post('/target/' ~ row.id ~ '/plan/apply', _("Wieder installieren") if status.rebuilding else _("Auf {version} aktualisieren", version=status.install[0].version), {'version': status.install[0].version}, kind) }}
+  {% elif status.step == 'recover_secrets' %}
+    <a class="button {{ kind }}" href="{{ page }}">{{ _("Secrets zurückholen") }}</a>
+  {% elif status.step == 'validation_failed' %}
+    {{ post('/target/' ~ row.id ~ '/validate', _("Erneut prüfen"), kind=kind) }}
+  {% elif status.step != 'current' %}
+    <a class="button {{ kind }}" href="{{ page }}">{{ _("Ansehen") }}</a>
+  {% endif %}
+{% endmacro %}
+{# The last failed install or check of a package. #}
+{% macro package_problem(row) %}
+  {% if row.problem %}
+    <p class="problem">{% if row.problem.operation == 'apply' %}{{ _("Installation von {version} fehlgeschlagen, {time}", version=row.problem.package_version, time=row.problem.finished_at|when) }}{% else %}{{ _("Prüfung fehlgeschlagen, {time}", time=row.problem.finished_at|when) }}{% endif %} <a href="/logs/{{ row.problem.operation_id }}">{{ _("Protokoll") }}</a></p>
+  {% endif %}
+{% endmacro %}
+{% macro package_row(row, main=False) %}
+  <article class="package">
+    <div class="head">
+      <h2><a href="/packages/{{ row.id }}">{{ row.name }}</a>{% if row.url %} <a class="aside" href="{{ row.url }}" target="_blank" rel="noopener">{{ row.url|replace('https://', '') }} ↗</a>{% elif row.kind == 'core' %} <span class="aside">Core</span>{% endif %}</h2>
+      {{ package_action(row, 'main' if main else '') }}
+    </div>
+    {{ rail(row.rail) }}
+    {{ package_problem(row) }}
+  </article>
 {% endmacro %}
 {% macro render_file_tree(nodes, package_id, editor_file) -%}
   <ul class="file-tree">
@@ -77,51 +114,20 @@
           <details open>
             <summary>{{ node.name }}</summary>
             {{ render_file_tree(node.children, package_id, editor_file) }}
-          </details>{% elif node.editable %}<a href="/packages/{{ package_id }}/edit?file={{ node.path }}" class="file-link {{ 'active' if node.path == editor_file }}" data-path="{{ node.path }}" data-deletable="{{ '0' if node.required else '1' }}">{{ node.name }}</a>{% else %}<span class="tree-file-disabled" title="Nicht im Browser bearbeitbar">{{ node.name }}</span>{% endif %}</li>
+          </details>{% elif node.editable %}<a href="/packages/{{ package_id }}/edit?file={{ node.path }}" class="file-link {{ 'active' if node.path == editor_file }}" data-path="{{ node.path }}" data-deletable="{{ '0' if node.required else '1' }}">{{ node.name }}</a>{% else %}<span class="tree-file-disabled">{{ node.name }}</span>{% endif %}</li>
     {% endfor %}
   </ul>
 {%- endmacro %}
-{#
-  Shared diff review: a sticky bar with summary and the page's primary action (caller), a file list,
-  and one collapsible section per file. Every file stays listed; large files start collapsed.
-#}
-{% macro diff_review(diff, empty) %}
-  <div class="diff-review" data-diff-review data-empty="{{ empty }}">
-    <section class="diff-bar" aria-label="Zusammenfassung und Aktion">
-      <div><strong data-diff-summary>{{ empty if not diff.strip() else 'Änderungen werden geladen …' }}</strong></div>
-      <div class="inline">
-        <button type="button" class="secondary small" data-diff-all="open">Alle aufklappen</button>
-        <button type="button" class="secondary small" data-diff-all="close">Alle zuklappen</button>
-        <button type="button" class="secondary small" data-diff-layout hidden>Einzeilig / Nebeneinander</button>
-        {{ caller() }}
-      </div>
-    </section>
-    {% if diff.strip() %}
-      <section>
-        <h2>Geänderte Dateien</h2>
-        <ul class="diff-files"></ul>
-        <div class="diff-body-list"></div>
-        <noscript><pre>{{ diff }}</pre></noscript>
-      </section>
-    {% endif %}
-    <textarea class="raw-diff" hidden>{{ diff }}</textarea>
-  </div>
+{# A diff with one collapsible section per file. Large files start collapsed. studio.js fills it. #}
+{% macro diff_review(diff) %}
+  {% if diff and diff.strip() %}
+    <div class="diff-review" data-diff-review>
+      <div class="diff-bar"><strong data-diff-summary></strong>
+        <button type="button" class="text" data-diff-all hidden>{{ _("Alle Dateien aufklappen") }}</button>
+        <button type="button" class="text" data-diff-layout hidden>{{ _("Darstellung wechseln") }}</button></div>
+      <div class="diff-body-list"></div>
+      <noscript><pre>{{ diff }}</pre></noscript>
+      <textarea class="raw-diff" hidden>{{ diff }}</textarea>
+    </div>
+  {% endif %}
 {% endmacro %}
-{#
-  The next step of a package as one action (Workspace.package_status), the same on its card, in the overview and
-  on its page. "current" offers a check when one is due.
-#}
-{% macro step_action(package_id, status, due=False, button=True) -%}
-  {%- set page = '/packages/' ~ package_id ~ '#naechster-schritt' -%}
-  {%- set labels = {'repair_release': 'Freigabe prüfen', 'recover_secrets': 'Secrets rückholen', 'repair_git': 'Git prüfen', 'validation_failed': 'Behandeln', 'no_target': 'Ziel einrichten', 'bootstrap_first': 'Bootstrap prüfen', 'desired_missing': 'Core-Freigabe fehlt', 'no_core': 'Core erforderlich', 'release_required': 'Freigabe erforderlich'} -%}
-  {%- if status.step == 'release' -%}
-    <form class="inline" method="post" action="/project/release/{{ package_id }}/plan"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="{{ 'primary' if button else 'secondary small' }}">Freigabe planen</button></form>
-  {%- elif status.step == 'apply' -%}
-    {%- set release, label = status.install[0], status.install[2] -%}
-    <a {% if button %}class="button primary" {% endif %}href="{{ page }}">{{ label }}{% if release.version not in label %} {{ release.version }}{% endif %}</a>
-  {%- elif status.step == 'current' -%}
-    <a {% if button %}class="button secondary" {% endif %}href="{{ page if due else '/packages/' ~ package_id }}">{{ 'Prüfen' if due else 'Details' }}</a>
-  {%- else -%}
-    <a {% if button %}class="button secondary" {% endif %}href="{{ page }}">{{ labels[status.step] }}</a>
-  {%- endif -%}
-{%- endmacro %}

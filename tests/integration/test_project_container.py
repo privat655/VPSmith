@@ -192,7 +192,7 @@ class ProjectContainerIntegrationTests(unittest.TestCase):
                     hook.write_text("#!/bin/sh\n", encoding="utf-8")
                 else:
                     git(repo, "config", change, "true")
-                with self.assertRaisesRegex(ContainerError, "Export der Projektdatei blockiert"):
+                with self.assertRaisesRegex(ContainerError, "Export of the project file blocked"):
                     self.manager.export_config_backup()
                 export = self.forged_b2(name)
                 self.manager.close()
@@ -213,7 +213,7 @@ class ProjectContainerIntegrationTests(unittest.TestCase):
         with (common / "config").open("a", encoding="utf-8") as handle:
             handle.write(f'[diff "probe"]\n\ttextconv = "touch {marker}; cat"\n')
         (repo / ".git" / "commondir").write_text("../../cache\n", encoding="utf-8")
-        with self.assertRaisesRegex(ContainerError, "Export der Projektdatei blockiert"):
+        with self.assertRaisesRegex(ContainerError, "Export of the project file blocked"):
             self.manager.export_config_backup()
         export = self.forged_b2("layout")
         self.manager.close()
@@ -279,11 +279,11 @@ class ProjectContainerIntegrationTests(unittest.TestCase):
         ref["inputs"] = {"ansible_ssh_common_args": "-o ProxyCommand=false"}
         raw["target"] = {"host": "192.0.2.1", "user": "vpsmith", "port": 22, "bootstrap_complete": True, "core": ref}
         state_file.write_text(json.dumps(raw), encoding="utf-8")
-        with self.assertRaisesRegex(ContainerError, "Export der Projektdatei blockiert"):
+        with self.assertRaisesRegex(ContainerError, "Export of the project file blocked"):
             self.manager.export_config_backup()
         export = self.forged_b2("inputs")
         second = ContainerStore(Path(self._tmp.name) / "import-inputs")
-        with self.assertRaisesRegex(ContainerError, "Projektzustand"):
+        with self.assertRaisesRegex(ContainerError, "project state"):
             second.import_config_backup(export, self.password)
         self.assertEqual(second.list_projects(), ())
 
@@ -302,7 +302,7 @@ class ProjectContainerIntegrationTests(unittest.TestCase):
                 export = self.forged_b2(name)
                 self.manager.discard_current(name)
                 second = ContainerStore(Path(self._tmp.name) / f"import-{name}")
-                with self.assertRaisesRegex(ContainerError, "Projektzustand"):
+                with self.assertRaisesRegex(ContainerError, "project state"):
                     second.import_config_backup(export, self.password)
                 self.assertEqual(second.list_projects(), ())
 
@@ -331,7 +331,7 @@ class ProjectContainerIntegrationTests(unittest.TestCase):
         execute = Mock(side_effect=AssertionError("must not invoke a tool"))
         manager = ContainerStore(self.data_dir / "passwords", execute=execute)
         for code in (*range(32), *range(127, 160)):
-            with self.subTest(code=code), self.assertRaisesRegex(ContainerError, "Steuerzeichen"):
+            with self.subTest(code=code), self.assertRaisesRegex(ContainerError, "control characters"):
                 manager.create("password", self.password + chr(code))
         execute.assert_not_called()
 

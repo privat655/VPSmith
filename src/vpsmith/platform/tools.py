@@ -19,6 +19,11 @@ OMITTED_LINE = "[Output line over 16 MiB omitted.]\n"
 KILL_AFTER = 10  # seconds a cancelled command gets between SIGTERM and SIGKILL
 
 
+def step(name: str) -> str:
+    """The output line that starts a step of a run. The live view and the result page read it."""
+    return f"vpsmith: step {name}\n"
+
+
 class OutputError(RuntimeError):
     """A safe diagnostic without rejected subprocess output or secret values."""
 
@@ -49,7 +54,7 @@ class Cancellation:
 
     def raise_if_requested(self) -> None:
         if self.requested:
-            raise Cancelled("Zieloperation vom Administrator abgebrochen.")
+            raise Cancelled("Cancelled by the administrator.")
 
     def _adopt(self, process: subprocess.Popen) -> None:
         with self._lock:

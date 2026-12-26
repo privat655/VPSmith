@@ -1,4 +1,6 @@
 # Managed by VPSmith package n8n-podman.
+# The login cookie of Authelia is valid for every host under the domain, so no App ever sees it. The browser can
+# also send the cookie of a server on a domain above.
 https://{{ hostname }} {
 {% if tls_mode == 'internal' %}
     tls internal
@@ -7,7 +9,9 @@ https://{{ hostname }} {
     # Only these exact webhook paths skip the login.
     @webhook path {{ public_paths | join(' ') }}
     handle @webhook {
-        reverse_proxy n8n-podman:5678
+        reverse_proxy n8n-podman:5678 {
+            header_up Cookie "(authelia_session[A-Za-z0-9_]*)=[^;]+" "$1=_"
+        }
     }
 {% endif %}
     handle {
@@ -15,6 +19,8 @@ https://{{ hostname }} {
             uri /api/authz/forward-auth
             copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
         }
-        reverse_proxy n8n-podman:5678
+        reverse_proxy n8n-podman:5678 {
+            header_up Cookie "(authelia_session[A-Za-z0-9_]*)=[^;]+" "$1=_"
+        }
     }
 }

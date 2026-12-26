@@ -1,22 +1,19 @@
 {% extends "base.html" %}
-{% block title %}SSH-Schlüssel erneuern{% endblock %}
+{% set active_area = "project" %}
+{% block title %}{{ _("SSH-Schlüssel erneuern") }}{% endblock %}
 {% block content %}
-  <p class="eyebrow">Plan</p>
-  <h1>SSH-Schlüssel erneuern</h1>
-  <section>
-    <p>Studio verbindet sich mit <code>{{ target.user }}@{{ target.host }}:{{ target.port }}</code> bisher mit dem Schlüssel <code>{{ fingerprint }}</code>.</p>
-    <ol class="steps">
-      <li>Einen neuen Schlüssel auf dieser Station erzeugen (<code>ssh-keygen</code>).</li>
-      <li>Mit dem bisherigen Schlüssel den neuen in <code>~/.ssh/authorized_keys</code> von {{ target.user }} eintragen.</li>
-      <li>Mit dem neuen Schlüssel verbinden.</li>
-      <li>Studio auf den neuen Schlüssel umstellen{% if cloud_init %} und die Cloud-init für einen späteren neuen Server neu erzeugen{% endif %}, dann das Projekt versiegeln.</li>
-      <li>Mit dem neuen Schlüssel den bisherigen austragen.</li>
-    </ol>
-    <p>Scheitert Schritt 2 oder 3, nutzt Studio weiter den bisherigen Schlüssel und trägt den neuen wieder aus. Scheitert Schritt 5, sind beide eingetragen; das Ergebnis nennt die Zeile, die du dann von Hand entfernst. Liegen die erlaubten Schlüssel des Servers nicht in <code>~/.ssh/authorized_keys</code>, scheitert Schritt 3.</p>
-    <p class="notice"><strong>Exportiere danach eine frische Projektdatei.</strong> Ältere Projektdateien enthalten den bisherigen Schlüssel, mit dem danach niemand mehr auf den VPS kommt.</p>
-    <form class="inline" method="post" action="/target/confirm">
-      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <input type="hidden" name="plan_token" value="{{ plan_token }}">
-      <input type="hidden" name="confirmed" value="yes"><button class="danger primary" type="submit">SSH-Schlüssel erneuern</button> <a href="/settings">Abbrechen</a></form>
-  </section>
+  <h1>{{ _("SSH-Schlüssel erneuern") }}</h1>
+  <dl><dt>{{ _("Server") }}</dt><dd>{{ target.host }}, Port {{ target.port }}, {{ target.user }}</dd><dt>{{ _("Bisheriger Schlüssel") }}</dt><dd><code>{{ fingerprint }}</code></dd></dl>
+  <ol class="steps">
+    <li><span>{{ _("Neuen Schlüssel erzeugen und auf dem Server eintragen") }}</span></li>
+    <li><span>{{ _("Verbindung mit dem neuen Schlüssel testen") }}</span></li>
+    <li><span>{{ _("Projekt umstellen") }}</span></li>
+    <li><span>{{ _("Alten Schlüssel vom Server entfernen") }}</span></li>
+  </ol>
+  <p class="aside">{{ _("Klappt die Verbindung nicht, bleibt der alte Schlüssel. Exportiere danach eine neue Projektdatei: Ältere enthalten nur den alten Schlüssel.") }}</p>
+  <form method="post" action="/target/confirm">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="plan_token" value="{{ plan_token }}">
+    <input type="hidden" name="confirmed" value="yes">
+    <div class="actions"><button class="main">{{ _("SSH-Schlüssel erneuern") }}</button> <a class="text" href="/settings">{{ _("Abbrechen") }}</a></div></form>
 {% endblock %}

@@ -12,8 +12,9 @@ from .model import PackageRef, State
 from .runner import OperationContext, RunnerError, check_installed_paths, plan_apply_state
 from .secrets import SecretsError, load_optional_secrets, load_secrets, merge_secret_values
 from .state import StateError, load_state
+from .tools import step
 
-FROM_RUNNING_SERVICES = "der Sicherheitspunkt entsteht aus laufenden Diensten."
+FROM_RUNNING_SERVICES = "the backup reads the data of running services."
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,18 +59,14 @@ class BackupManager(BackupStore):
         """
         package = self._canonical(package)
         inputs = dict(inputs) if inputs is not None else self._saved_inputs(package.id)
-        stopped = bool(package.persistent_paths) and self._stop(
-            package, inputs, "dem Sicherheitspunkt", FROM_RUNNING_SERVICES
-        )
+        stopped = bool(package.persistent_paths) and self._stop(package, inputs, "the backup", FROM_RUNNING_SERVICES)
         with self._started_on_failure(package, inputs, stopped):
             destination = self._take_snapshot(package, inputs, cause)
         problem = self._health_problem(package, inputs, stopped)
         if problem and cause != "update":
-            raise SnapshotUnhealthy(f"{package.id} {package.version} {problem}; der Sicherheitspunkt bleibt.")
+            raise SnapshotUnhealthy(f"{package.id} {package.version} {problem}; the backup stays.")
         if problem:
-            self._note(
-                f"vpsmith: {package.id} {package.version} {problem}; der Sicherheitspunkt bleibt, das Update folgt.\n"
-            )
+            self._note(f"vpsmith: {package.id} {package.version} {problem}; the backup stays and the update follows.\n")
         return destination
 
     def _health_problem(self, package: ModulePackage, inputs: dict, stopped: bool) -> str | None:
@@ -78,9 +75,9 @@ class BackupManager(BackupStore):
         The package does not start again, or its validation is not a success.
         """
         if stopped and not self._operate(package, "start", inputs):
-            return "ließ sich nach dem Sicherheitspunkt nicht neu starten"
+            return "did not start again after the backup"
         if not self._operate(package, "validate", inputs):
-            return "bestand die Prüfung nach dem Sicherheitspunkt nicht"
+            return "did not pass its check after the backup"
         return None
 
     def preserve(self, package: ModulePackage) -> Path:
@@ -90,7 +87,7 @@ class BackupManager(BackupStore):
         """
         package = self._canonical(package)
         inputs = self._saved_inputs(package.id)
-        stopped = self._stop(package, inputs, "dem Entfernen", FROM_RUNNING_SERVICES)
+        stopped = self._stop(package, inputs, "the remove", FROM_RUNNING_SERVICES)
         return self._save_current(package, inputs, stopped)
 
     def _stop(self, package: ModulePackage, inputs: dict, before: str, unstopped: str | None) -> bool:
@@ -100,10 +97,10 @@ class BackupManager(BackupStore):
         """
         if not self._has_playbook(package, "stop"):
             if unstopped:
-                self._note(f"vpsmith: {package.id} hat kein stop.yml; {unstopped}\n")
+                self._note(f"vpsmith: {package.id} has no stop.yml; {unstopped}\n")
             return False
         if not self._operate(package, "stop", inputs):
-            raise BackupError(f"{package.id} ließ sich vor {before} nicht stoppen")
+            raise BackupError(f"{package.id} did not stop before {before}")
         return True
 
     @contextmanager
@@ -118,7 +115,7 @@ class BackupManager(BackupStore):
             if stopped:
                 self._operate(package, "start", inputs)
             if skipped is not None and isinstance(exc, BackupError):
-                raise BackupError(f"Sicherheitspunkt des aktuellen Stands fehlgeschlagen, {skipped}: {exc}") from exc
+                raise BackupError(f"The backup of the current state failed, {skipped}: {exc}") from exc
             raise
 
     def _save_current(self, package: ModulePackage, inputs: dict, stopped: bool, keep: str | None = None) -> Path:
@@ -126,10 +123,10 @@ class BackupManager(BackupStore):
 
         A failure starts the stopped services again. A `BackupError` then tells the step that did not occur.
         """
-        skipped = "nichts wurde entfernt" if keep is None else "der Restore lief nicht"
+        skipped = "nothing was removed" if keep is None else "the restore did not run"
         with self._started_on_failure(package, inputs, stopped, skipped):
             destination = self._take_snapshot(self._canonical(package), inputs, "manual", keep)
-        self._note(f"vpsmith: aktueller Stand von {package.id} gesichert ({destination.name})\n")
+        self._note(f"vpsmith: current state of {package.id} backed up ({destination.name})\n")
         return destination
 
     def _take_snapshot(self, package: ModulePackage, inputs: dict, cause: str, keep: str | None = None) -> Path:
@@ -175,14 +172,17 @@ class BackupManager(BackupStore):
             storage = root / "storage.tar.zst"
             self._validate_storage_archive(storage, plan.package.persistent_paths)
             inputs = self._saved_inputs(plan.current.id)
-            unstopped = "der Restore ersetzt Daten laufender Dienste." if plan.replace_paths else None
-            stopped = self._stop(plan.current, inputs, "dem Restore", unstopped)
+            unstopped = "the restore replaces the data of running services." if plan.replace_paths else None
+            stopped = self._stop(plan.current, inputs, "the restore", unstopped)
             saved = ""
             if save_current and plan.current.persistent_paths:
+                self._note(step("backup"))
                 self._save_current(plan.current, inputs, stopped, Path(artifact).name)
-                saved = " Der vorherige Stand liegt als Sicherheitspunkt vor."
+                saved = " The previous state is kept as a backup."
+            self._note(step("restore"))
             if plan.replace_paths:
                 self._replace_data(plan, storage, stopped, saved)
+            self._note(step("install"))
             self._apply_restored_release(plan.package, plan.inputs, replaced=bool(plan.replace_paths), saved=saved)
             return plan.package
 
@@ -216,23 +216,23 @@ class BackupManager(BackupStore):
                 },
             )
         except BackupError as exc:
-            running = "ist gestoppt" if stopped else "läuft weiter"
+            running = "is stopped" if stopped else "still runs"
             raise BackupError(
-                f"{exc}. {plan.current.id} {running}, die Pfade können teilweise gelöscht sein; "
-                f"plane den Restore erneut, er ersetzt sie vollständig.{saved}"
+                f"{exc}. {plan.current.id} {running}, and its paths can be partly deleted; "
+                f"restore again, it replaces them completely.{saved}"
             ) from exc
 
     def _apply_restored_release(self, package: ModulePackage, inputs: dict, *, replaced: bool, saved: str) -> None:
         if not self._operate(package, "apply", inputs):
-            data = "die Daten sind bereits ersetzt, " if replaced else ""
-            raise BackupError(
-                f"Anwenden beim Restore von {package.id} fehlgeschlagen: {data}{package.id} läuft womöglich nicht; "
-                f"plane den Restore erneut.{saved}"
-            )
+            state = f"{package.id} may not run"
+            if replaced:
+                state = f"the data is already replaced, {package.id} may not run"
+            raise BackupError(f"The install during the restore of {package.id} failed: {state}; restore again.{saved}")
+        self._note(step("check"))
         if not self._operate(package, "validate", inputs):
             raise BackupError(
-                f"Prüfung beim Restore von {package.id} fehlgeschlagen: Daten und Freigabe {package.version} sind "
-                f"zurückgespielt, nur die Prüfung schlug fehl.{saved}"
+                f"The check after the restore of {package.id} failed: the data and version {package.version} are "
+                f"restored, only the check failed.{saved}"
             )
 
     def plan_restore(self, artifact: Path) -> RestorePlan:
@@ -247,17 +247,17 @@ class BackupManager(BackupStore):
         if self.tools.release_resolver is None:
             raise BackupError("internal snapshot reinstall requires a Git release resolver")
         if self._installed_package(manifest["package_id"]) is not None:
-            raise BackupError("Das Package ist bereits installiert. Plane den Restore seines Sicherheitspunkts.")
+            raise BackupError("The package is already installed. Restore its backup instead.")
         package = self._manifest_release(manifest)
         if package.kind != "app":
-            raise BackupError("Installiere zuerst den Core über die Einrichtung.")
+            raise BackupError("Install the Core in the setup first.")
         try:
             inputs = self._planned_inputs(package, manifest)
-            load_secrets(self.data_dir, (spec.id for spec in package.secrets))
+            load_secrets(self.data_dir, package.id, (spec.id for spec in package.secrets))
         except SecretsError as exc:
             raise BackupError(
-                "Die ursprünglichen Secrets fehlen im Projekt. Stelle sie aus einer passenden Projektdatei wieder her; "
-                "Studio erzeugt für diesen Rückweg keine neuen Werte."
+                "The original secrets are missing in the project. Get them back from a matching project file; "
+                "Studio does not generate new values here."
             ) from exc
         except (PackageError, LifecycleError, RunnerError) as exc:
             raise BackupError(str(exc)) from exc
@@ -268,13 +268,13 @@ class BackupManager(BackupStore):
             raise BackupError("internal snapshot restore requires a Git release resolver")
         current = self._installed_package(manifest["package_id"])
         if current is None:
-            raise BackupError(f"{manifest['package_id']} ist nicht installiert")
+            raise BackupError(f"{manifest['package_id']} is not installed")
         package = self._manifest_release(manifest)
         paths = tuple(dict.fromkeys((*current.persistent_paths, *package.persistent_paths)))
         try:
             check_installed_paths(self.data_dir, load_state(self.data_dir), package.id, paths)
             inputs = self._planned_inputs(package, manifest)
-            load_secrets(self.data_dir, (spec.id for item in (package, current) for spec in item.secrets))
+            load_secrets(self.data_dir, package.id, (spec.id for item in (package, current) for spec in item.secrets))
         except (PackageError, LifecycleError, RunnerError, SecretsError) as exc:
             raise BackupError(str(exc)) from exc
         return RestorePlan(self._snapshot_info(artifact, manifest), package, current, inputs, paths)
@@ -306,7 +306,7 @@ class BackupManager(BackupStore):
         if not package.backup_artifact_paths or not self._has_playbook(package, "backup"):
             raise BackupError(f"package {package.id} does not implement an app export")
         if not self._operate(package, "backup", self._saved_inputs(package.id)):
-            raise BackupError(f"App-Export für {package.id} fehlgeschlagen")
+            raise BackupError(f"The app export of {package.id} failed")
         destination_dir = self.module_dir / package.id
         destination_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
         destination = destination_dir / f"{package.id}-{uuid.uuid4().hex}.tar.zst.age"
@@ -335,14 +335,14 @@ class BackupManager(BackupStore):
         declared = {spec.id for spec in package.secrets}
         if not _is_secret_map(raw, declared):
             raise BackupError("package returned invalid or undeclared recovered secrets")
-        kept = () if replace else self._stored_differently(raw)
+        kept = () if replace else self._stored_differently(package.id, raw)
         accepted = {key: value for key, value in raw.items() if key not in kept}
-        merge_secret_values(self.data_dir, accepted, execute=self.tools.execute)
+        merge_secret_values(self.data_dir, package.id, accepted, execute=self.tools.execute)
         return SecretExportResult(tuple(sorted(accepted)), tuple(sorted(declared - set(raw))), kept)
 
-    def _stored_differently(self, recovered: dict[str, str]) -> tuple[str, ...]:
+    def _stored_differently(self, package_id: str, recovered: dict[str, str]) -> tuple[str, ...]:
         """The recovered secrets for which the project has a different stored value."""
-        stored = load_optional_secrets(self.data_dir, recovered, execute=self.tools.execute)
+        stored = load_optional_secrets(self.data_dir, package_id, recovered, execute=self.tools.execute)
         return tuple(sorted(key for key, value in stored.items() if value != recovered[key]))
 
     def _recovered_secrets(self, package: ModulePackage) -> object:
@@ -362,7 +362,7 @@ class BackupManager(BackupStore):
                     self._run_automation("fetch_file.yml", fetch)
                 except BackupError:
                     pass
-                raise BackupError(f"Secrets-Rückholung für {package.id} fehlgeschlagen")
+                raise BackupError(f"Could not recover the secrets of {package.id}")
             self._run_automation("fetch_file.yml", fetch)
             return self._read_json(local, "package returned invalid recovered secrets")
 

@@ -20,20 +20,12 @@ from vpsmith.platform.gitsync import STATUS_TIMEOUT, GitRepo, GitSyncError, fetc
 from vpsmith.platform.history import read_history, runs
 from vpsmith.platform.manifest import PackageError
 from vpsmith.platform.operations import OperationStreamError
-from vpsmith.platform.overview import GitSummary, OverviewFacts, stations, summarize_git
+from vpsmith.platform.overview import GitSummary, summarize_git
 from vpsmith.platform.tools import OUTPUT_LIMIT, TRUNCATED_OUTPUT
 
-from .common import FormError, connection_form, containers, op_label, operation_registry, start_stream, workspace
-from .overview_page import (
-    b2_reminder,
-    bootstrap_diagnosis,
-    git_status,
-    has_released_core,
-    latest_releases,
-    next_action_card,
-    package_steps,
-    snapshot_reminder,
-)
+from .common import FormError, connection_form, containers, operation_registry, start_stream, workspace
+from .i18n import _
+from .overview_page import bootstrap_problem, export_reminder, overview_values
 from .package_plans import confirm_package, executable_release, plan_page
 from .plans import read_plan, sign_plan
 from .result_page import completion, result_view
@@ -48,40 +40,25 @@ from .target_plans import (
 
 bp = Blueprint("target", __name__)
 DIRECT = {"validate", "logs", "start", "stop", "restart"}
-STRUCTURAL = {"apply", "remove", "host-key-reset", "retarget", "ssh-key-rotate"}
+STRUCTURAL = {"apply", "rollout", "remove", "host-key-reset", "retarget", "ssh-key-rotate"}
 OPERATION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @bp.get("/target")
 def overview():
     ws = workspace()
-    state, history = ws.state, read_history(ws.path)
-    latest, git, steps = {}, GitSummary("unconnected"), {}
-    if ws.connected:
-        latest = latest_releases(ws)
-        status, git = git_status(ws)
-        steps = package_steps(ws, status, history)
-    has_core = has_released_core(latest)
-    snapshots = ws.backups(with_target=False).snapshots()
-    health, card = next_action_card(OverviewFacts(state, git, history, latest, has_core, snapshots))
-    bootstrap_attempts = [entry for entry in history if entry.get("operation") == "bootstrap"][-3:]
     return render_template(
         "overview.html",
-        state=state,
-        git=git,
-        health=health,
-        steps=steps,
-        **card,
-        stations_list=() if state.target and state.target.core and state.target.apps else stations(state, has_core),
-        diagnosis=bootstrap_diagnosis(state.target, bootstrap_attempts),
-        bootstrap_attempts=list(reversed(bootstrap_attempts)),
-        b2_reminder=b2_reminder(ws),
-        snapshot_reminder=snapshot_reminder(ws, history, snapshots),
+        state=ws.state,
+        problem=bootstrap_problem(ws.state.target, read_history(ws.path)),
+        export_reminder=export_reminder(ws),
+        **overview_values(ws),
     )
 
 
 @bp.post("/project/github/status")
 def github_status():
+    """The fresh state of GitHub. The page shows its next action again if it changed."""
     ws = workspace()
     if not ws.remote:
         abort(409, "project does not use GitHub")
@@ -95,18 +72,12 @@ def github_status():
         tags_changed = status.tags_rejected or tags != list_tags(git_repo, "vpsmith/*")
     except GitSyncError:
         summary = GitSummary("unreachable")
-    latest, history = latest_releases(ws), read_history(ws.path)
-    # The card follows the fresh GitHub state, so it never contradicts the status beside it.
-    facts = OverviewFacts(
-        ws.state, summary, history, latest, has_released_core(latest), ws.backups(with_target=False).snapshots()
-    )
-    _health, card = next_action_card(facts)
     response = jsonify(
         kind=summary.kind,
         ahead=summary.ahead,
         behind=summary.behind,
         tags_changed=tags_changed,
-        action_html=render_template("_next_action.html", **card),
+        action_html=render_template("_next_action.html", tags_changed=tags_changed, **overview_values(ws, summary)),
     )
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -116,9 +87,7 @@ def github_status():
 def test_connection():
     ws = workspace()
     ws.require_target()
-    return start_stream(
-        "Verbindungstest", lambda emit: workflows.test_connection(ws, emit), operation="test-connection"
-    )
+    return start_stream("test-connection", lambda emit: workflows.test_connection(ws, emit))
 
 
 @bp.post("/target/bootstrap")
@@ -129,7 +98,7 @@ def bootstrap_target():
         abort(409, "no target is configured")
     if target.bootstrap_complete:
         return redirect("/target")
-    return start_stream("Bootstrap-Check", lambda emit: workflows.check_bootstrap(ws, emit), operation="bootstrap")
+    return start_stream("bootstrap", lambda emit: workflows.check_bootstrap(ws, emit))
 
 
 @bp.post("/target/<package_id>/<operation>")
@@ -139,10 +108,7 @@ def direct_operation(package_id: str, operation: str):
     ws, package = workspace(), executable_release(package_id)
     ws.require_target()
     return start_stream(
-        f"{op_label(operation)} {package.id}",
-        lambda emit: workflows.direct_operation(ws, package, operation, emit),
-        operation=operation,
-        package=package,
+        operation, lambda emit: workflows.direct_operation(ws, package, operation, emit), package=package
     )
 
 
@@ -157,9 +123,7 @@ def validate_all():
         except (PackageError, GitSyncError):
             unavailable.append(ref.id)  # reported as not checkable; the other packages are still checked
     return start_stream(
-        "Alle Packages prüfen",
-        lambda emit: workflows.validate_all(ws, packages, emit, unavailable=tuple(unavailable)),
-        operation="validate-all",
+        "validate-all", lambda emit: workflows.validate_all(ws, packages, emit, unavailable=tuple(unavailable))
     )
 
 
@@ -177,13 +141,12 @@ def host_key_reset_plan():
 def ssh_key_plan():
     ws = workspace()
     if not bootstrapped(ws):
-        abort(409, "Den SSH-Schlüssel erneuerst du, sobald der Bootstrap-Check bestanden ist.")
+        abort(409, "Renew the SSH key after the connection check passed.")
     key, target = project_public_key(ws), ws.target
     return render_template(
         "ssh_key_plan.html",
         target=target,
         fingerprint=public_key_fingerprint(key),
-        cloud_init=ws.cloud_init is not None,
         plan_token=sign_plan({"operation": "ssh-key-rotate", "key": key, "target": address(target)}),
     )
 
@@ -193,7 +156,7 @@ def retarget_plan():
     """A new server, or the same server under a new connection: the plan names what stays and what follows."""
     ws = workspace()
     if not bootstrapped(ws):
-        abort(409, "Vor dem ersten Bootstrap korrigierst du die Verbindung in der Einrichtung.")
+        abort(409, "Before the first connection check, correct the connection in the setup.")
     current, connection = ws.target, connection_form("retarget")
     same_server = request.form.get("change") == "same-server"
     return render_template(
@@ -216,7 +179,7 @@ def retarget_plan():
 
 @bp.post("/target/<package_id>/plan/<operation>")
 def plan(package_id: str, operation: str):
-    return render_template("plan.html", **plan_page(package_id, operation, request.form.get("version")))
+    return render_template("review.html", **plan_page(package_id, operation, request.form.get("version")))
 
 
 @bp.post("/target/confirm")
@@ -224,10 +187,11 @@ def confirm():
     token = request.form.get("plan_token", "")
     payload = read_plan(token, STRUCTURAL, consume=False)
     ws, operation = workspace(), payload["operation"]
-    if operation == "remove" and request.form.get("destructive_confirmation") != f"REMOVE {payload['package_id']}":
+    if operation == "remove" and request.form.get("destructive_confirmation") != payload["package_id"]:
         # A typo renders the remove plan again (freshly signed) with the confirmation field marked.
-        g.form_error = FormError(f"Gib exakt REMOVE {payload['package_id']} ein.", "remove", "destructive_confirmation")
-        return render_template("plan.html", **plan_page(payload["package_id"], "remove", payload["version"])), 400
+        message = _("Gib genau {text} ein.", text=payload["package_id"])
+        g.form_error = FormError(message, "remove", "destructive_confirmation")
+        return render_template("review.html", **plan_page(payload["package_id"], "remove", payload["version"])), 400
     read_plan(token, STRUCTURAL)
     return TARGET_CONFIRMATIONS.get(operation, confirm_package)(ws, payload)
 
@@ -280,7 +244,7 @@ def cancel_operation(operation_id: str):
     """The one action allowed while a target operation runs: stop it, without a target rollback."""
     operation = _operation(operation_id)
     try:
-        operation_registry().cancel(operation_id, session_id=operation.session_id)
+        operation_registry().cancel(operation)
     except OperationStreamError:
         pass  # already finished: the live view leads to the result
     return redirect(f"/operations/{operation_id}", code=303)
@@ -296,7 +260,7 @@ def operation_result(operation_id: str):
     )
 
 
-HISTORY_PAGE = 100  # actions per page of Aktivitäten, newest first
+HISTORY_PAGE = 100  # actions per page of the activity, newest first
 
 
 @bp.get("/history")
@@ -305,7 +269,7 @@ def history_page():
     entries = read_history(workspace().path)
     package_ids = sorted({entry.get("package_id", "") for entry in entries} - {"", "project"})
     rows = runs(entries)[::-1]
-    if package_filter:  # a run of several packages ("Alle sichern") shows when one of its steps matches
+    if package_filter:  # a run of several packages (`snapshot-all`) shows when one of its steps matches
         rows = [row for row in rows if package_filter in {item.get("package_id") for item in (row[0], *row[1])}]
     pages, requested = max(1, -(-len(rows) // HISTORY_PAGE)), request.args.get("seite", "")
     page = min(max(int(requested), 1), pages) if requested.isdigit() else 1

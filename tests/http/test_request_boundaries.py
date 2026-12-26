@@ -137,7 +137,7 @@ class RequestBoundaryTests(StudioTestBase):
             self.assertEqual(response.status_code, 303)
             operation = self.finished(self.registry.get(response.headers["Location"].rsplit("/", 1)[1]))
         self.assertEqual(operation.status, "success")
-        self.assertIn("nicht versiegeln", operation.result.warning)
+        self.assertIn("could not encrypt", operation.result.warning)
 
     def test_aborted_b2_download_keeps_the_missing_b2_reminder(self):
         self.open_project()

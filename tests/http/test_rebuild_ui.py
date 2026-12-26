@@ -1,4 +1,4 @@
-"""A new server for the same project: "Ziel neu setzen", the guided rebuild, the backup reminders and a new SSH key."""
+"""A new server for the same project: "Neuer Server", the guided rebuild, the backup reminders and a new SSH key."""
 
 import subprocess
 import tempfile
@@ -15,7 +15,7 @@ from vpsmith.platform.gitsync import initialize_repository
 from vpsmith.platform.history import HistoryEntry, append_history, read_history
 from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.state import load_state, save_state
-from vpsmith.studio.overview_page import b2_reminder
+from vpsmith.studio.overview_page import app_url, export_reminder
 
 OLD_HOST, NEW_HOST = "203.0.113.1", "203.0.113.20"
 
@@ -83,10 +83,10 @@ class RebuildTests(StudioTestBase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         page = response.get_data(as_text=True)
         self.assertIn(NEW_HOST, page)
-        self.assertIn("Letzter Datenstand je Package", page)
+        self.assertIn("Diese Sicherungen spielst du zurück:", page)
         return plan_token(page)
 
-    def test_ziel_neu_setzen_needs_a_confirmed_plan_and_keeps_the_installed_state(self):
+    def test_a_new_server_needs_a_confirmed_plan_and_keeps_the_installed_state(self):
         known_hosts = self.remember_host_key(OLD_HOST)
         self.assertIn('action="/target/retarget/plan"', self.client.get("/settings").get_data(as_text=True))
         unconfirmed = self.post("/target/confirm", plan_token=self.plan(host=NEW_HOST), _csrf=self.csrf())
@@ -100,15 +100,33 @@ class RebuildTests(StudioTestBase):
         self.assertEqual((target.host, target.bootstrap_complete), (NEW_HOST, False))
         self.assertEqual((target.core, target.desired_core), (self.core, self.core))
         self.assert_forgotten(known_hosts, OLD_HOST)  # Studio forgets the key of the previous server
-        action = read_history(self.project)[-1]  # "Aktivitäten" names the new server
+        action = read_history(self.project)[-1]  # "Verlauf" names the new server
         self.assertEqual((action["operation"], action["status"]), ("retarget", "success"))
         self.assertIn(f"{OLD_HOST}:22 → vpsmith@{NEW_HOST}:22", (self.project / action["log_path"]).read_text())
         cloud_init = (self.project / "cloud-init.user.yaml").read_text()
         self.assertIn("setting=kept", cloud_init)  # rendered from the installed Core and its saved inputs
         self.assertIn("ssh-ed25519", cloud_init)
         setup = self.client.get("/setup?done=retarget").get_data(as_text=True)
-        self.assert_contains(setup, "Neues Ziel gespeichert", "Neuaufbau.", "setting=kept")
+        self.assert_contains(setup, "Neuer Server gespeichert.", "durch den Neuaufbau", "setting=kept")
         self.assertEqual(self.post("/target/retarget/plan", host=NEW_HOST, _csrf=self.csrf()).status_code, 409)
+
+    def test_the_overview_always_offers_one_check_of_all_packages_while_they_are_on_the_server(self):
+        button = 'action="/target/validate-all"'
+        self.assertEqual(self.client.get("/target").text.count(button), 1)
+        with mock.patch("vpsmith.platform.overview.STALE_VALIDATION_DAYS", -1):  # the notice has the button now
+            self.assert_page("/target", "Eine Prüfung ist fällig.")
+            self.assertEqual(self.client.get("/target").text.count(button), 1)
+        self.post("/target/confirm", plan_token=self.plan(host=NEW_HOST), confirmed="yes", _csrf=self.csrf())
+        state = load_state(self.project)
+        save_state(self.project, replace(state, target=replace(state.target, bootstrap_complete=True)))
+        self.record("bootstrap")
+        self.assert_page("/target", "wieder installieren", Absent(button))  # the new server has no package yet
+
+    def test_the_host_name_of_a_core_is_no_page(self):
+        ref = PackageRef.with_inputs("demo", "1.0.0", "vpsmith/demo/1.0.0", {"hostname": "demo.example.org"})
+        self.assertEqual(app_url(ref, "app"), "https://demo.example.org")
+        self.assertIsNone(app_url(ref, "core"))
+        self.assertIsNone(app_url(None, "app"))
 
     def move_to(self, offered_key: str) -> tuple[str, str]:
         """Plan and confirm "Gleicher Server" while the new address answers with ``offered_key``."""
@@ -131,15 +149,15 @@ class RebuildTests(StudioTestBase):
         page, events = self.move_to(key)
         self.assert_contains(
             page,
-            "Verbindung wechseln: gleicher Server",
+            "Neue Adresse für den Server",
             "SHA256:",  # the fingerprint the check expects
-            Absent("Neueste Sicherheitspunkte"),
+            Absent("Diese Sicherungen spielst du zurück"),
         )
         self.assertIn('"status": "success"', events)
         target = load_state(self.project).target
         self.assertEqual((target.host, target.bootstrap_complete, target.core), (NEW_HOST, True, self.core))
         self.assertFalse((self.project / "cloud-init.user.yaml").exists())  # nothing is rebuilt
-        self.assertNotIn("Neuaufbau", self.client.get("/target").get_data(as_text=True))
+        self.assertNotIn("Neuer Server", self.client.get("/target").get_data(as_text=True))
 
     def test_another_host_key_under_the_new_address_keeps_the_old_connection(self):
         known_hosts = self.remember_host_key(OLD_HOST)
@@ -157,7 +175,7 @@ class RebuildTests(StudioTestBase):
         self.assert_forgotten(known_hosts, OLD_HOST)
         action = read_history(self.project)[-1]
         self.assertEqual(action["operation"], "host-key-reset")
-        self.assertIn(f"Host-Key von {OLD_HOST}:22 vergessen", (self.project / action["log_path"]).read_text())
+        self.assertIn(f"Forgot the host key of {OLD_HOST}:22", (self.project / action["log_path"]).read_text())
 
     def rotate(self, failing=()):
         """Plan and confirm "SSH-Schlüssel erneuern" with recorded runs; ``failing`` names the steps that fail."""
@@ -195,7 +213,7 @@ class RebuildTests(StudioTestBase):
         self.assertIn('action="/target/ssh-key/plan"', self.client.get("/settings").get_data(as_text=True))
         page, steps, events = self.rotate()
         self.assertIn("SHA256:", page)  # the fingerprint of the key in use
-        self.assertIn("Mit dem neuen Schlüssel verbinden.", page)
+        self.assertIn("Verbindung mit dem neuen Schlüssel testen", page)
         self.assertIn('"status": "success"', events)
         new = self.public_key()
         self.assertNotEqual(new, old)
@@ -213,13 +231,13 @@ class RebuildTests(StudioTestBase):
         cloud_init = (self.project / "cloud-init.user.yaml").read_text()
         self.assert_contains(cloud_init, new, Absent(old))  # a later new server authorizes the new key
         self.assertEqual(read_history(self.project)[-1]["operation"], "ssh-key-rotate")
-        self.assertIn("Studio verbindet sich jetzt mit dem neuen SSH-Schlüssel", self.result)
+        self.assertIn("Der neue SSH-Schlüssel ist aktiv", self.result)
 
     def test_a_new_ssh_key_that_does_not_connect_is_revoked_and_the_old_one_stays(self):
         ensure_ssh_keypair(self.project)
         old = self.public_key()
         _page, steps, events = self.rotate(failing={("test-connection.yml", None, "new key")})
-        self.assert_contains(events, '"status": "failed"', "nutzt weiter den bisherigen")
+        self.assert_contains(events, '"status": "failed"', "keeps the current one")
         self.assertEqual(self.public_key(), old)
         first = steps[:3]
         self.assertEqual(
@@ -239,8 +257,8 @@ class RebuildTests(StudioTestBase):
         self.assertEqual(read_history(self.project)[-1]["status"], "partial")
         self.assert_contains(
             self.result,
-            "Teilweise: neuer Schlüssel aktiv, bisheriger noch eingetragen",
-            "Studio nutzt den neuen SSH-Schlüssel; der bisherige ist noch auf dem VPS eingetragen.",
+            "Der neue SSH-Schlüssel ist aktiv, der alte aber noch eingetragen",
+            "Entferne die Zeile mit diesem Schlüssel",
         )
         new = self.public_key()
         self.assertNotEqual(new, old)  # the new key is in use
@@ -259,7 +277,7 @@ class RebuildTests(StudioTestBase):
     def test_without_a_known_host_key_the_same_server_cannot_be_confirmed(self):
         planned = self.post("/target/retarget/plan", change="same-server", host=NEW_HOST, _csrf=self.csrf("/settings"))
         page = planned.get_data(as_text=True)
-        self.assertIn("Kein bekannter Host-Key", page)
+        self.assertIn("Studio kennt den Host-Key des Servers noch nicht", page)
         self.assertNotIn('action="/target/confirm"', page)
 
     def test_a_rebuilt_target_is_guided_to_apply_first_and_guarded_against_snapshots_of_empty_packages(self):
@@ -269,23 +287,27 @@ class RebuildTests(StudioTestBase):
         )
         self.record("bootstrap")  # the new server passed its bootstrap check
         overview = self.client.get("/target").get_data(as_text=True)
-        self.assertIn("Neuaufbau: core-test anwenden", overview)
-        self.assertNotIn("Sicherheitspunkt fällig", overview)  # never nudge towards a safety point of empty data
-        package = self.client.get("/packages/core-test").get_data(as_text=True)
-        self.assertIn("Neuaufbau: anwenden", package)
-        # The overview row and the card lead to the same step as the page (they used to say "Prüfen").
-        self.assertIn('href="/packages/core-test#naechster-schritt">Neuaufbau: anwenden 1.0.0</a>', overview)
-        card = self.client.get("/packages").get_data(as_text=True)
-        self.assertIn('href="/packages/core-test#naechster-schritt">Neuaufbau: anwenden 1.0.0</a>', card)
+        self.assertIn("Neuer Server: Synthetic Core wieder installieren", overview)
+        self.assertNotIn("neue Sicherung", overview)  # never nudge towards a safety point of empty data
+        for path in ("/target", "/packages", "/packages/core-test"):  # the same step everywhere
+            self.assert_page(
+                path,
+                'action="/target/core-test/plan/apply"',
+                "Wieder installieren",
+                "<span>Server</span><strong>nicht installiert</strong>",
+            )
+        review = self.post("/target/core-test/plan/apply", version="1.0.0", _csrf=self.csrf())
+        self.assert_response(
+            review, 200, "<h1>Neuer Server: Synthetic Core wieder installieren</h1>", Absent("Zurück kommst du")
+        )
         refused = self.post("/internal-snapshots/core-test", _csrf=self.csrf())
         self.assertEqual(refused.status_code, 409)
-        self.assertIn("läuft auf diesem Ziel noch nicht", refused.get_data(as_text=True))
+        self.assertIn("läuft dort noch nicht", refused.get_data(as_text=True))
 
     def test_the_overview_reminds_of_missing_safety_points_and_the_project_file(self):
         overview = self.client.get("/target").get_data(as_text=True)
-        self.assertIn("Sicherheitspunkt fällig:</strong> core-test (noch keiner)", overview)
+        self.assertIn("Synthetic Core braucht eine neue Sicherung.", overview)
         self.assertIn('action="/internal-snapshots"', overview)
-        self.assertIn("Noch keine Projektdatei exportiert", overview)
-        github = SimpleNamespace(state=load_state(self.project), remote=True, last_b2_export=None)
-        self.assertIn("Schlüssel zu allen Sicherheitspunkten", b2_reminder(github))
-        self.assertNotIn("einzige Kopie", b2_reminder(github))
+        self.assertIn("Die Projektdatei wurde noch nie exportiert.", overview)
+        old = SimpleNamespace(state=load_state(self.project), last_b2_export="2020-01-01T00:00:00+00:00")
+        self.assertIn("Die Projektdatei wurde zuletzt vor", export_reminder(old))

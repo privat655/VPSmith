@@ -49,7 +49,7 @@ def take_held_secrets(key: str | None) -> dict:
         return {}
     session, issued, values = current_app.config["VPSMITH_HELD_SECRETS"].pop(key, (None, 0, {}))
     if not (_in_session(session, containers().current) and _fresh(issued, int(time.time()))):
-        abort(409, "Die eingegebenen Secrets sind abgelaufen. Erstelle den Plan neu.")
+        abort(409, "The entered secrets expired. Review it again.")
     return values
 
 
@@ -77,14 +77,14 @@ def read_plan(token: str, operations: set[str] | frozenset[str], *, consume: boo
     envelope = _signed_envelope(token)
     current, now = containers().current, int(time.time())
     if not _current_plan(envelope, current, now):
-        abort(400, "Der Plan ist abgelaufen (15 Minuten) oder gehört zu einer anderen Sitzung. Erstelle ihn neu.")
+        abort(400, "The review expired (15 minutes) or belongs to another session. Review it again.")
     payload = envelope["payload"]
     if payload.get("operation") not in operations:
         abort(400, "invalid or missing plan token")
     used = current_app.config["VPSMITH_USED_PLAN_NONCES"]
     _remove_expired(used, now)
     if envelope["nonce"] in used:
-        abort(409, "Dieser Plan wurde bereits ausgeführt. Erstelle einen neuen Plan.")
+        abort(409, "This was already confirmed once. Review it again.")
     if consume:
         used[envelope["nonce"]] = now
     return payload

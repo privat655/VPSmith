@@ -15,13 +15,13 @@ from vpsmith.platform.gitsync import GitRepo, initialize_repository
 from vpsmith.platform.lifecycle import ApplicationLifecycle
 from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.releases import ReleaseSource, create_release
-from vpsmith.platform.secrets import delete_secret_values, ensure_secret_values, load_optional_secrets
+from vpsmith.platform.secrets import delete_secret_values, load_optional_secrets, merge_secret_values
 from vpsmith.platform.state import load_state, save_state
 
 DECLARED_SECRETS = {
-    "core-test": ["core_shared"],
-    "app-keep": ["app_shared"],
-    "app-remove": ["core_shared", "app_shared", "exclusive"],
+    "core-test": ["admin_password"],
+    "app-keep": ["postgres_password"],
+    "app-remove": ["admin_password", "postgres_password", "exclusive"],
 }
 UNREACHABLE = 'fatal: [managed]: UNREACHABLE! => {"msg": "Host key verification failed."}\n'
 
@@ -36,7 +36,8 @@ class RemoveIntegrityTests(StudioTestBase):
         target = TargetState(host="203.0.113.1", bootstrap_complete=True, core=refs[0], apps=tuple(refs[1:]))
         save_state(self.project, State(project_name="remove", source=GitSource("local"), target=target))
         self.values = {identifier: f"value-{identifier}" for identifier in DECLARED_SECRETS["app-remove"]}
-        ensure_secret_values(self.project, self.values, ())
+        for identifier in ("app-remove", "app-keep"):  # the two apps use the same ids
+            merge_secret_values(self.project, identifier, self.values)
         self.executed = []
         self.fail_purge = self.fail_backup = False
         self.fail_validation = False
@@ -100,7 +101,7 @@ class RemoveIntegrityTests(StudioTestBase):
         events = self.events(self.confirm_removal(plan_token(response.text)))
         self.assert_contains(events, f'"status": "{expected_status}"', *parts)
 
-    def confirm_removal(self, token, confirmation="REMOVE app-remove"):
+    def confirm_removal(self, token, confirmation="app-remove"):
         """Send the confirmation text for the signed removal plan of the token. Give the response."""
         return self.post("/target/confirm", plan_token=token, destructive_confirmation=confirmation, _csrf=self.csrf())
 
@@ -121,8 +122,8 @@ class RemoveIntegrityTests(StudioTestBase):
 
     def test_mistyped_confirmation_renders_the_plan_again_without_removing(self):
         response = self.post("/target/app-remove/plan/remove", _csrf=self.csrf())
-        typo = self.confirm_removal(plan_token(response.text), "remove app-remove")
-        self.assert_response(typo, 400, "Gib exakt REMOVE app-remove ein.", 'aria-invalid="true"')
+        typo = self.confirm_removal(plan_token(response.text), "app-keep")
+        self.assert_response(typo, 400, "Gib genau app-remove ein.", 'aria-invalid="true"')
         self.assertEqual(self.executed, [])
         self.assert_retained()
         confirmed = self.confirm_removal(plan_token(typo.text))
@@ -130,11 +131,10 @@ class RemoveIntegrityTests(StudioTestBase):
 
     def assert_retained(self):
         self.assertIn("app-remove", [ref.id for ref in load_state(self.project).target.apps])
-        self.assertEqual(load_optional_secrets(self.project, self.values), self.values)
+        self.assertEqual(load_optional_secrets(self.project, "app-remove", self.values), self.values)
 
-    def test_remove_keeps_secrets_shared_with_installed_packages(self):
+    def test_remove_deletes_the_declared_data_after_its_safety_point(self):
         self.remove("success")
-        self.assertEqual(load_optional_secrets(self.project, self.values), self.values)
         self.assertEqual([ref.id for ref in load_state(self.project).target.apps], ["app-keep"])
         self.assertEqual(self.playbooks(), ["backup.yml", "remove.yml", "delete_paths.yml"])
         self.assertEqual(self.executed[-1][1]["vpsmith_persistent_paths"], ["/srv/app-remove/data"])
@@ -143,17 +143,17 @@ class RemoveIntegrityTests(StudioTestBase):
         page = self.post("/target/app-remove/plan/remove", _csrf=self.csrf()).get_data(as_text=True)
         self.assert_contains(
             page,
-            "Sicherheitspunkt (interner Snapshot) des aktuellen Stands erstellen",
-            "für die Wiederherstellung im verschlüsselten Projekt",
-            Absent("und die Secrets exclusive."),
-            "Version 1.0.0 neu installieren und den Sicherheitspunkt von vor dem Entfernen",
+            "Daten sichern",
+            "Diese Secrets bleiben im Projekt:",
+            Absent("Diese Secrets werden gelöscht:"),
+            "Zurück kommst du mit Version 1.0.0 und dieser Sicherung.",
         )
         self.remove("success")
         self.assertEqual(self.executed[0][1]["vpsmith_persistent_paths"], ["/srv/app-remove/data"])  # backup.yml
         self.assertEqual(len(self.safety_points()), 1)
         backups = self.client.get("/project-backups").get_data(as_text=True)
-        self.assertIn("Package nicht installiert", backups)  # restorable once the same version is installed again
-        self.assert_contains(backups, 'action="/target/app-remove/plan/apply"', "Version 1.0.0 neu installieren")
+        self.assertIn("nicht installiert", backups)  # restorable once the same version is installed again
+        self.assert_contains(backups, 'action="/target/app-remove/plan/apply"', "1.0.0 wieder installieren")
 
     def update_removed_package(self, *, data=True):
         """Install a release with required inputs and a generated secret; keep a newer release available."""
@@ -187,7 +187,7 @@ class RemoveIntegrityTests(StudioTestBase):
         self.remove("success")
         [snapshot] = self.safety_points()
         plan = self.post("/target/app-remove/plan/apply", snapshot=snapshot.name, _csrf=self.csrf())
-        self.assertIn(f"Version {package.version}", plan.get_data(as_text=True))
+        self.assertIn(f"{package.version} installieren", plan.get_data(as_text=True))
         self.confirm_apply(plan)
         ref = next(ref for ref in load_state(self.project).target.apps if ref.id == package.id)
         self.assertEqual((ref.version, ref.input_values), (package.version, {"hostname": "app.example.com"}))
@@ -216,19 +216,19 @@ class RemoveIntegrityTests(StudioTestBase):
         )
         page = plan.get_data(as_text=True)
         self.assertEqual(plan.status_code, 200, page)
-        self.assertIn("exclusive: <strong>vom Package verwaltet; gespeichert</strong>", page)
-        self.assertIn("fresh_key: <strong>vom Package verwaltet; wird mit der Bestätigung erzeugt</strong>", page)
+        self.assertIn("<strong>exclusive</strong><span>gespeichert</span>", page)
+        self.assertIn("<strong>fresh_key</strong><span>wird erzeugt</span>", page)
 
     def test_reinstallation_from_a_safety_point_blocks_missing_secrets_before_execution(self):
         self.update_removed_package()
         self.remove("success")
         [snapshot] = self.safety_points()
-        delete_secret_values(self.project, ["exclusive"])
+        delete_secret_values(self.project, "app-remove", ["exclusive"])
         self.executed.clear()
         response = self.post("/target/app-remove/plan/apply", snapshot=snapshot.name, _csrf=self.csrf())
-        self.assert_response(response, 400, "ursprünglichen Secrets")
+        self.assert_response(response, 400, "die ursprünglichen Secrets")
         self.assertEqual(self.executed, [])
-        self.assertEqual(load_optional_secrets(self.project, ["exclusive"]), {})
+        self.assertEqual(load_optional_secrets(self.project, "app-remove", ["exclusive"]), {})
 
     def test_a_reinstallation_plan_is_bound_to_its_snapshot_and_secrets(self):
         self.update_removed_package()
@@ -237,7 +237,7 @@ class RemoveIntegrityTests(StudioTestBase):
         plan = self.post("/target/app-remove/plan/apply", snapshot=snapshot.name, _csrf=self.csrf())
         self.assertEqual(plan.status_code, 200)
         token = plan_token(plan.text)
-        ensure_secret_values(self.project, {"exclusive": "changed-after-plan"}, ())
+        merge_secret_values(self.project, "app-remove", {"exclusive": "changed-after-plan"})
         self.executed.clear()
         self.assertEqual(self.confirm(token).status_code, 409)
         self.assertEqual(self.executed, [])
@@ -250,7 +250,7 @@ class RemoveIntegrityTests(StudioTestBase):
         [snapshot] = self.safety_points()
         state = load_state(self.project)
         save_state(self.project, replace(state, source=GitSource("github", "example", "repo")))
-        ensure_secret_values(self.project, {"__vpsmith_github_pat": "synthetic-token"}, ())
+        merge_secret_values(self.project, None, {"__vpsmith_github_pat": "synthetic-token"})
         original = gitsync._git
 
         def offline(repo, arguments, *args, **kwargs):
@@ -276,17 +276,15 @@ class RemoveIntegrityTests(StudioTestBase):
         self.assertEqual(self.confirm(token).status_code, 400)
         self.assertEqual(self.executed, [])
 
-    def test_removing_an_app_without_data_still_deletes_only_its_exclusive_secrets(self):
+    def test_removing_an_app_without_data_deletes_its_secrets_and_no_secret_of_another_app(self):
         self.update_removed_package(data=False)
         self.remove("success")
-        self.assertEqual(
-            load_optional_secrets(self.project, self.values),
-            {key: value for key, value in self.values.items() if key != "exclusive"},
-        )
+        self.assertEqual(load_optional_secrets(self.project, "app-remove", self.values), {})
+        self.assertEqual(load_optional_secrets(self.project, "app-keep", self.values), self.values)
 
     def test_a_failed_safety_point_removes_nothing(self):
         self.fail_backup = True
-        self.remove("failed", "Sicherheitspunkt des aktuellen Stands fehlgeschlagen, nichts wurde entfernt")
+        self.remove("failed", "The backup of the current state failed, nothing was removed")
         self.assertEqual(self.playbooks(), ["backup.yml"])
         self.assert_retained()
         self.assertEqual(self.safety_points(), [])
@@ -299,7 +297,7 @@ class RemoveIntegrityTests(StudioTestBase):
             entry = HistoryEntry(operation_id, operation, package_id, "1.0.0", "success", 0, f"logs/{operation_id}.log")
             append_history(self.project, entry)
         page = self.post("/target/app-remove/plan/remove", _csrf=self.csrf()).get_data(as_text=True)
-        self.assertNotIn("Sicherheitspunkt (interner Snapshot)", page)
+        self.assertNotIn("Daten sichern", page)
         self.remove("success")
         self.assertEqual(self.playbooks(), ["remove.yml", "delete_paths.yml"])
 
@@ -317,8 +315,8 @@ class RemoveIntegrityTests(StudioTestBase):
             f"/operations/{operation.id}/result",
             f"/logs/{operation.id}",
             "Exit-Code 2",
-            "app-remove bleibt installiert.",
-            "Seine Daten liegen als Sicherheitspunkt",
+            "wurde nicht entfernt",
+            "Die Daten der App sind gesichert.",
         )
         self.assertIn("synthetic operation", self.client.get(f"/logs/{operation.id}").get_data(as_text=True))
         self.fail_purge = False
@@ -334,10 +332,10 @@ class RemoveIntegrityTests(StudioTestBase):
                 self.events(response)
                 self.assert_contains(
                     self.result_page(response),
-                    "Teilweise:",
-                    "Host-Key geändert",
+                    "nicht",
+                    "Der Host-Key hat sich geändert",
                     'action="/target/host-key-reset/plan"',
-                    Absent("Prüfung wiederholen"),
+                    Absent("Erneut prüfen"),
                 )
 
     def test_an_exception_after_the_update_safety_point_preserves_it_on_the_result(self):
@@ -359,7 +357,7 @@ class RemoveIntegrityTests(StudioTestBase):
             self.events(response)
         page = self.result_page(response)
         self.assertEqual(len(self.safety_points()), 1)
-        self.assertIn("Sicherheitspunkt von vor dem Update", page)
+        self.assertIn('href="/packages/app-remove#backups"', page)
         self.assertIn("synthetic-tool", page)
 
     def test_an_exception_in_validation_keeps_the_successfully_applied_state_partial(self):
@@ -370,8 +368,8 @@ class RemoveIntegrityTests(StudioTestBase):
             response = self.confirm(token)
             self.events(response)
         page = self.result_page(response)
-        self.assertIn("Teilweise: angewendet, Prüfung fehlgeschlagen", page)
-        self.assertIn("Prüfung wiederholen", page)
+        self.assertIn("ist installiert, besteht aber die Prüfung nicht", page)
+        self.assertIn("Erneut prüfen", page)
         self.assertIn("synthetic-tool", page)
 
     def test_post_replace_sync_failure_restores_state_and_secrets_for_retry(self):

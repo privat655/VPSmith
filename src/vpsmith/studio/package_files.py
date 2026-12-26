@@ -5,7 +5,13 @@ from pathlib import Path
 
 from flask import abort
 
-from vpsmith.platform.manifest import SEGMENT, InvalidPackage, ModulePackage, PackageError, load_package
+from vpsmith.platform.manifest import (
+    SEGMENT,
+    InvalidPackage,
+    ModulePackage,
+    PackageError,
+    load_package,
+)
 
 from .common import workspace
 
@@ -14,8 +20,8 @@ FILE_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 UNSAFE_PARTS = frozenset({"", ".", ".."})
 STUB_PLAYBOOK = (
     "---\n- name: {action} {pid}\n  hosts: all\n  gather_facts: false\n  become: true\n"
-    "  tasks:\n    - name: Platzhalter — {action} für {pid} implementieren\n"
-    '      ansible.builtin.debug:\n        msg: "Implementiere {action} fuer {pid}."\n'
+    "  tasks:\n    - name: Placeholder: implement {action} for {pid}\n"
+    '      ansible.builtin.debug:\n        msg: "Implement {action} for {pid}."\n'
 )
 # For each `kind` of package: the lines of `module.yaml` that only packages of this `kind` have, and the playbooks.
 SCAFFOLDS = {

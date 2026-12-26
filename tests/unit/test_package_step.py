@@ -35,19 +35,19 @@ class InstallOfferTests(unittest.TestCase):
         self.assertEqual(install_offer(target, APP, ()), (None, None))
         self.assertEqual(
             install_offer(target, APP, releases("app-y", "1.0.0", "1.1.0")),
-            (Offer("1.1.0", "vpsmith/app-y/1.1.0", {"zone": "UTC"}, "Auf 1.1.0 aktualisieren"), None),
+            (Offer("1.1.0", "vpsmith/app-y/1.1.0", {"zone": "UTC"}, "update"), None),
         )
         core = state(bootstrap_complete=True, core=ref("core-x", zone="UTC"))
         self.assertEqual(
             install_offer(core, CORE, releases("core-x", "1.0.0", "1.0.1")),
-            (Offer("1.0.1", "vpsmith/core-x/1.0.1", {"zone": "UTC"}, "Auf 1.0.1 aktualisieren"), None),
+            (Offer("1.0.1", "vpsmith/core-x/1.0.1", {"zone": "UTC"}, "update"), None),
         )
 
     def test_a_rebuilt_target_gets_the_installed_version_back_first(self):
         target = state(bootstrap_complete=True, core=ref("core-x"), apps=(ref("app-y", zone="UTC"),))
         self.assertEqual(
             install_offer(target, APP, releases("app-y", "1.0.0", "1.1.0"), OfferContext(rebuilding={"app-y"})),
-            (Offer("1.0.0", "vpsmith/app-y/1.0.0", {"zone": "UTC"}, "Neuaufbau: anwenden"), None),
+            (Offer("1.0.0", "vpsmith/app-y/1.0.0", {"zone": "UTC"}, "rebuild"), None),
         )
 
     def test_an_app_needs_its_core_and_a_release(self):
@@ -58,7 +58,7 @@ class InstallOfferTests(unittest.TestCase):
         matching = state(bootstrap_complete=True, core=ref("core-x"))
         self.assertEqual(install_offer(matching, APP, ()), (None, None))
         self.assertEqual(
-            install_offer(matching, APP, released), (Offer("1.0.0", "vpsmith/app-y/1.0.0", {}, "Installieren"), None)
+            install_offer(matching, APP, released), (Offer("1.0.0", "vpsmith/app-y/1.0.0", {}, "install"), None)
         )
 
     def test_a_first_core_follows_the_bootstrap_and_offers_the_newest_release_of_the_cloud_init_core(self):
@@ -69,7 +69,7 @@ class InstallOfferTests(unittest.TestCase):
         desired = ref("core-x", "1.0.0", domain="example.com")
         self.assertEqual(
             install_offer(state(bootstrap_complete=True, desired_core=desired), CORE, released),
-            (Offer("1.1.0", "vpsmith/core-x/1.1.0", {"domain": "example.com"}, "Core anwenden"), None),
+            (Offer("1.1.0", "vpsmith/core-x/1.1.0", {"domain": "example.com"}, "install"), None),
         )
         self.assertEqual(
             install_offer(state(bootstrap_complete=True, desired_core=desired), CORE, ()), (None, "desired_missing")
@@ -84,7 +84,7 @@ class InstallOfferTests(unittest.TestCase):
         self.assertEqual(install_offer(adopted, CORE, ()), (None, None))
         self.assertEqual(
             install_offer(adopted, CORE, releases("core-x", "1.0.0", "1.1.0")),
-            (Offer("1.1.0", "vpsmith/core-x/1.1.0", {}, "Bestand übernehmen"), None),
+            (Offer("1.1.0", "vpsmith/core-x/1.1.0", {}, "adopt"), None),
         )
 
     def test_an_adoption_may_start_from_the_release_the_vps_runs(self):
@@ -92,7 +92,7 @@ class InstallOfferTests(unittest.TestCase):
         adopted = state(bootstrap_complete=True, core=ref("core-x"))
         self.assertEqual(
             install_offer(adopted, APP, released, OfferContext(chosen="1.0.0")),
-            (Offer("1.0.0", "vpsmith/app-y/1.0.0", {}, "Installieren"), None),
+            (Offer("1.0.0", "vpsmith/app-y/1.0.0", {}, "install"), None),
         )
         self.assertEqual(
             install_offer(adopted, APP, released, OfferContext(chosen="9.9.9"))[0].version,  # unknown
@@ -101,7 +101,7 @@ class InstallOfferTests(unittest.TestCase):
         core = install_offer(
             state(bootstrap_complete=True), CORE, releases("core-x", "1.0.0", "1.1.0"), OfferContext(chosen="1.0.0")
         )
-        self.assertEqual(core[0], Offer("1.0.0", "vpsmith/core-x/1.0.0", {}, "Bestand übernehmen"))
+        self.assertEqual(core[0], Offer("1.0.0", "vpsmith/core-x/1.0.0", {}, "adopt"))
         # Only an adoption chooses: a VPS set up from Studio's Cloud-init, or an update, gets the newest release.
         set_up = state(bootstrap_complete=True, core=ref("core-x"), desired_core=ref("core-x"))
         self.assertEqual(install_offer(set_up, APP, released, OfferContext(chosen="1.0.0"))[0].version, "1.1.0")
@@ -119,7 +119,7 @@ class InstallOfferTests(unittest.TestCase):
 
 
 class PackageStepTests(unittest.TestCase):
-    OFFER = Offer("1.1.0", "vpsmith/app-y/1.1.0", {}, "Auf 1.1.0 aktualisieren")
+    OFFER = Offer("1.1.0", "vpsmith/app-y/1.1.0", {}, "update")
 
     def step(self, offer=None, hint=None, **facts):
         flags = dict.fromkeys(("release_error", "recover_secrets", "working_ahead", "git_error", "check_failed"), False)

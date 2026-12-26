@@ -92,7 +92,7 @@ def test_real_ansible_task_stops_before_the_operation_unlocks(tmp_path, monkeypa
         pid = int(marker.read_text())
         if failure == "cancel":
             assert not stopped(pid)
-            registry.cancel(operation.id, session_id="integration")
+            registry.cancel(operation)
         with operation.condition:
             assert operation.condition.wait_for(lambda: operation.status != "running", timeout=15)
         assert operation.status == "failed"

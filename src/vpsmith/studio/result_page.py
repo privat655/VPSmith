@@ -1,36 +1,45 @@
 """The result of a target operation: the result page and the last message of the live view."""
 
+import json
+import re
 from dataclasses import dataclass
 
 from vpsmith.platform.bootstrap import BOOTSTRAP_HINTS
 from vpsmith.platform.gitsync import GitSyncError
 from vpsmith.platform.manifest import PackageError
-from vpsmith.platform.model import PackageRef
-from vpsmith.platform.operations import OperationStreamError
-from vpsmith.platform.releases import version_key
+from vpsmith.platform.model import PackageRef, TargetState
+from vpsmith.platform.operations import OperationStreamError, Shown, StreamingOperation
 from vpsmith.platform.workspace import Workspace, WorkspaceError
 
 from .common import operation_registry, workspace
+from .i18n import _, translated
+from .overview_page import app_url
+from .texts import FAILED, PARTIAL, SUCCEEDED, operation_title, step_label
 
 LOG_TAIL_LINES = 200
-# The step that helps if an operation did not connect (`Outcome.cause`). Without the sudo password, the retry stays.
-FAILURE_STEPS = {
-    "host_key": ("Host-Key-Reset planen", "/target/host-key-reset/plan"),
-    "auth": ("Verbindungstest", "/target/test"),
-    "unreachable": ("Verbindungstest", "/target/test"),
-}
+ERROR_TAIL_LINES = 20
+FAILED_TASK = re.compile(r"(?:fatal|failed): .*?=> (\{.*\})")
+STEP_LINE = re.compile(r"vpsmith: step (\w+)\n?")
 
 
 @dataclass(frozen=True)
 class _Finished:
-    """A finished operation as its result page reads it: the result, the status and the installed reference."""
+    """A finished operation as its result page reads it: the operation, its result and the installed reference."""
 
+    operation: StreamingOperation
     result: object  # the `Outcome` of the operation, or None
-    status: str
     ref: PackageRef | None  # the installed reference of the package of the result
 
     def flag(self, name: str) -> bool:
         return bool(getattr(self.result, name, False))
+
+    @property
+    def shown(self) -> Shown:
+        return self.operation.shown
+
+    @property
+    def kind(self) -> str | None:
+        return getattr(self.result, "operation", None)
 
     @property
     def package_id(self) -> str | None:
@@ -42,36 +51,45 @@ class _Finished:
 
     @property
     def succeeded(self) -> bool:
-        return self.status == "success"
+        return self.operation.status == "success"
 
     @property
-    def validate_again(self) -> tuple[str, str]:
-        return "Prüfung wiederholen", f"/target/{self.package_id}/validate"
+    def partial(self) -> bool:
+        return not self.succeeded and self.flag("partial")
+
+    @property
+    def failed(self) -> bool:
+        return not self.succeeded and not self.flag("partial")
 
 
-def result_view(operation) -> dict:
-    """The state after the operation, the one primary next step, and the details of the result."""
+def result_view(operation: StreamingOperation) -> dict:
+    """The title, the state after the operation, the one primary next step, and the details of the result."""
     result, ws = operation.result, workspace()
-    kind, package_id = getattr(result, "operation", None), getattr(result, "package_id", None)
-    finished = _Finished(result, operation.status, ws.installed_ref(package_id) if package_id else None)
-    view = {
-        "state": None,
-        "next": None,
-        "log_tail": None,
-        "artifact": None,
-        "secrets": None,
-        "partial": "Teilweise: angewendet, Prüfung fehlgeschlagen",
-        "diagnosis": None,
-        **_STATES.get(kind, _no_state)(finished),
+    package_id = getattr(result, "package_id", None)
+    finished = _Finished(operation, result, ws.installed_ref(package_id) if package_id else None)
+    cause = getattr(result, "cause", None)
+    return {
+        "title": _title(finished),
+        "tone": "ok" if finished.succeeded else "open" if finished.partial else "bad",
+        "state": _state(finished),
+        "error": _error(operation.error or getattr(result, "error", None)),
+        "diagnosis": translated(BOOTSTRAP_HINTS[cause]) if cause else None,
+        "next": _next_step(finished, cause),
+        "steps": _steps(finished),
+        "url": _address(finished, ws.state.target),
+        "log_tail": _log_tail(ws, finished) if finished.kind == "logs" else None,
+        "error_tail": None if finished.succeeded else "".join(list(operation.output.lines)[-ERROR_TAIL_LINES:]),
+        "artifact": getattr(result, "artifact", None) or None,
+        "secrets": _recovered_secrets(ws, finished)
+        if finished.kind == "export-secrets" and finished.succeeded
+        else None,
     }
-    _add_help(view, finished)
-    log_id = getattr(result, "operation_id", None)
-    if kind == "logs" and log_id:
-        view["log_tail"] = _log_tail(ws, log_id)
-    view["artifact"] = getattr(result, "artifact", None) or None
-    if kind == "export-secrets" and finished.succeeded:
-        view["secrets"] = _recovered_secrets(ws, finished)
-    return view
+
+
+def _address(finished: _Finished, target: TargetState | None) -> str | None:
+    """The address of an app that the operation installed."""
+    installed = finished.ref if finished.succeeded and finished.kind in {"apply", "restore"} else None
+    return installed and app_url(installed, "core" if installed == target.core else "app")
 
 
 def completion(operation_id: str, event: dict) -> dict:
@@ -88,22 +106,95 @@ def completion(operation_id: str, event: dict) -> dict:
     return payload
 
 
-def _add_help(view: dict, finished: _Finished) -> None:
-    """Add the diagnosis and its step if Studio did not connect.
+def _title(finished: _Finished) -> str:
+    names = {
+        "package": finished.shown.package or finished.package_id or "",
+        "version": finished.shown.version or finished.version or "",
+    }
+    state = SUCCEEDED if finished.succeeded else PARTIAL if finished.partial else FAILED
+    return operation_title(finished.kind, names, state)
 
-    If the operation did not succeed and the view has no next step, add the retry.
+
+def _error(text: str | None) -> str | None:
+    """The error of an operation. Of a failed Ansible task, only its message, as the playbook writes it."""
+    task = FAILED_TASK.fullmatch(text or "")
+    try:
+        return str(json.loads(task[1])["msg"]) if task else translated(text)
+    except (ValueError, KeyError, TypeError):
+        return text
+
+
+def _state(finished: _Finished) -> str:
+    """What holds after the operation. Without a success, Studio keeps its state, but the target can be changed."""
+    if finished.kind == "remove" and finished.flag("snapshot"):
+        return _("Die Daten der App sind gesichert.")
+    if finished.kind != "apply" or not finished.failed:
+        return ""
+    ref = finished.ref
+    kept = _("Studio führt weiter {version}.", version=ref.version) if ref else ""
+    touched = _("Der Server kann teilweise geändert sein.") if finished.flag("started") else ""
+    return " ".join(part for part in (kept, touched) if part)
+
+
+def _next_step(finished: _Finished, cause: str | None) -> tuple | None:
+    """The step that helps after an operation without success: its label, its form action and the fields of the form.
+
+    If Studio did not connect, a retry alone does not help. Without the sudo password, the retry stays.
     """
-    cause = getattr(finished.result, "cause", None)
-    if cause:  # A retry alone does not help.
-        view["diagnosis"] = BOOTSTRAP_HINTS[cause]
-        view["next"] = FAILURE_STEPS.get(cause, view["next"])
-    if view["next"] is None and not finished.succeeded:
-        action = getattr(finished.result, "retry_action", None)
-        view["next"] = ("Erneut ausführen", action) if action else None
+    if finished.succeeded:
+        return None
+    connection = {
+        "host_key": (_("Host-Key zurücksetzen"), "/target/host-key-reset/plan", {}),
+        "auth": (_("Verbindung testen"), "/target/test", {}),
+        "unreachable": (_("Verbindung testen"), "/target/test", {}),
+    }
+    return connection.get(cause) or (_check_step(finished) if finished.partial else _retry_step(finished))
 
 
-def _log_tail(ws: Workspace, log_id: str) -> str | None:
-    path = ws.path / "logs" / f"{log_id}.log"
+def _check_step(finished: _Finished) -> tuple | None:
+    """The check again: the work is done, only the check failed."""
+    if finished.kind == "snapshot-all":
+        return _("Alle prüfen"), "/target/validate-all", {}
+    return (_("Erneut prüfen"), f"/target/{finished.package_id}/validate", {}) if finished.package_id else None
+
+
+def _retry_step(finished: _Finished) -> tuple | None:
+    """The same operation again. An install starts with its review, with the same version and the same inputs."""
+    if finished.kind == "apply":
+        inputs = finished.shown.inputs or {}
+        fields = {f"input_{name}": _field_value(value) for name, value in inputs.items()}
+        fields.update(version=finished.version, form_name="apply")
+        return _("Erneut versuchen"), f"/target/{finished.package_id}/plan/apply", fields
+    action = getattr(finished.result, "retry_action", None)
+    return (_("Erneut versuchen"), action, {}) if action else None
+
+
+def _field_value(value: object) -> object:
+    """The value of an input as its form sends it (`common.form_inputs`)."""
+    if isinstance(value, bool):
+        return "true" if value else ""
+    return "" if value is None else value
+
+
+def _steps(finished: _Finished) -> list[tuple[str, str]]:
+    """The steps of a run that did not succeed, each as (label, "done", "failed" or "open")."""
+    operation, steps = finished.operation, finished.shown.steps
+    if finished.succeeded or not steps:
+        return []
+    started = [match[1] for line in operation.output.lines if (match := STEP_LINE.fullmatch(line))]
+    # Studio makes the version before the run: without a step line, the step after it failed.
+    failed = steps.index(started[-1]) if started and started[-1] in steps else int(steps[0] == "release")
+    return [
+        (
+            step_label(name, finished.shown.version),
+            "done" if index < failed else "failed" if index == failed else "open",
+        )
+        for index, name in enumerate(steps)
+    ]
+
+
+def _log_tail(ws: Workspace, finished: _Finished) -> str | None:
+    path = ws.path / "logs" / f"{getattr(finished.result, 'operation_id', None)}.log"
     if not path.is_file():
         return None
     return "".join(path.read_text(encoding="utf-8", errors="replace").splitlines(True)[-LOG_TAIL_LINES:])
@@ -122,118 +213,3 @@ def _recovered_secrets(ws: Workspace, finished: _Finished) -> tuple[list, list, 
     result = finished.result
     groups = (result.recovered, result.unavailable, result.kept)
     return tuple([labels.get(item, item) for item in ids] for ids in groups)
-
-
-def _no_state(_finished: _Finished) -> dict:
-    return {}
-
-
-def _apply_state(finished: _Finished) -> dict:
-    """The state after an apply. Studio keeps its state, but an apply that started can change the target."""
-    package_id, version, ref = finished.package_id, finished.version, finished.ref
-    if finished.succeeded:
-        return {"state": f"{package_id} {version} ist installiert und geprüft."}
-    if finished.flag("partial"):
-        return {
-            "state": f"{package_id} {version} wurde angewendet, die Prüfung schlug fehl.",
-            "next": finished.validate_again,
-        }
-    touched = " Das Anwenden hatte begonnen; der VPS kann teilweise geändert sein." if finished.flag("started") else ""
-    if ref is None:
-        return {"state": f"{package_id} gilt nicht als installiert.{touched} Anwenden lässt sich wiederholen."}
-    if ref.version != version:
-        return {"state": _kept_version(finished, touched)}
-    return {
-        "state": f"Änderung nicht angewendet. Studio führt {package_id} {version} mit den bisherigen Werten.{touched}"
-    }
-
-
-def _kept_version(finished: _Finished, touched: str) -> str:
-    """The state if the apply of a different version did not succeed. Studio keeps the installed version."""
-    ref, version = finished.ref, finished.version
-    change = "Zurück" if version_key(version) < version_key(ref.version) else "Update"
-    way_back = (
-        " Rückweg: der Sicherheitspunkt von vor dem Update unter Sicherungen."
-        if finished.flag("snapshot")
-        else f" Rückweg: {ref.version} unter „Konfiguration ändern“ erneut anwenden."
-    )
-    return (
-        f"{change} auf {version} fehlgeschlagen. Studio führt weiter {finished.package_id} {ref.version} als installiert."
-        + touched
-        + way_back
-    )
-
-
-def _snapshot_state(finished: _Finished) -> dict:
-    """The state if the safety point is there, but the package does not operate after it or does not pass its check."""
-    package_id = finished.package_id
-    state = (
-        f"Der Sicherheitspunkt von {package_id} ist erstellt, aber {package_id} läuft danach nicht "
-        "oder besteht die Prüfung nicht."
-    )
-    return _partial_snapshot(finished, state, finished.validate_again)
-
-
-def _snapshot_all_state(finished: _Finished) -> dict:
-    """The state if the safety points are there, but not all packages operate after them."""
-    state = "Die Sicherheitspunkte sind erstellt, aber nicht jedes Package läuft danach wieder."
-    return _partial_snapshot(finished, state, ("Alle prüfen", "/target/validate-all"))
-
-
-def _partial_snapshot(finished: _Finished, state: str, next_step: tuple[str, str]) -> dict:
-    if not finished.flag("partial"):
-        return {}
-    return {"partial": "Teilweise: gesichert, Neustart oder Prüfung fehlgeschlagen", "state": state, "next": next_step}
-
-
-def _remove_state(finished: _Finished) -> dict:
-    package_id = finished.package_id
-    state = f"{package_id} ist entfernt." if finished.ref is None else f"{package_id} bleibt installiert."
-    kept = " Seine Daten liegen als Sicherheitspunkt unter Sicherungen." if finished.flag("snapshot") else ""
-    return {"state": state + kept}
-
-
-def _restore_state(finished: _Finished) -> dict:
-    if not finished.succeeded:
-        return {}
-    kept = (
-        " Der vorherige Stand liegt als neuer Sicherheitspunkt unter Sicherungen." if finished.flag("snapshot") else ""
-    )
-    return {"state": f"{finished.package_id} läuft wieder mit den Daten des Sicherheitspunkts." + kept}
-
-
-def _bootstrap_state(finished: _Finished) -> dict:
-    return {"state": "Bootstrap geprüft. Als Nächstes wendest du den Core an."} if finished.succeeded else {}
-
-
-def _ssh_key_state(finished: _Finished) -> dict:
-    """The SSH key that Studio uses now, and if the key before it is still on the VPS."""
-    if finished.succeeded:
-        state = (
-            "Studio verbindet sich jetzt mit dem neuen SSH-Schlüssel; der bisherige ist vom VPS ausgetragen. "
-            "Exportiere unter „Sicherungen“ eine frische Projektdatei."
-        )
-    elif finished.flag("partial"):
-        state = "Studio nutzt den neuen SSH-Schlüssel; der bisherige ist noch auf dem VPS eingetragen."
-    else:
-        state = "Studio nutzt weiter den bisherigen SSH-Schlüssel."
-    return {"partial": "Teilweise: neuer Schlüssel aktiv, bisheriger noch eingetragen", "state": state}
-
-
-def _move_state(finished: _Finished) -> dict:
-    """The state after the move to a new connection to the same server."""
-    if not finished.succeeded:
-        return {}
-    return {"state": f"Derselbe Server ist bestätigt; Studio verwaltet ihn jetzt über {workspace().target.host}."}
-
-
-_STATES = {
-    "apply": _apply_state,
-    "snapshot": _snapshot_state,
-    "snapshot-all": _snapshot_all_state,
-    "remove": _remove_state,
-    "restore": _restore_state,
-    "bootstrap": _bootstrap_state,
-    "ssh-key-rotate": _ssh_key_state,
-    "move-connection": _move_state,
-}

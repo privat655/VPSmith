@@ -238,7 +238,7 @@ class GitSyncTests(unittest.TestCase):
         with self.assertRaises(GitBehindError) as raised:
             commit_changes(GitRepo(Path("project-repo"), TOKEN, execute), "Held commit", push=True)
 
-        self.assertIn("Lokal gespeichert", str(raised.exception))
+        self.assertIn("Saved locally", str(raised.exception))
         self.assertEqual(
             [call["argv"][len(GITHUB_GIT) :] for call in execute.calls],
             [
@@ -443,7 +443,7 @@ class GitSyncTests(unittest.TestCase):
         with self.assertRaises(GitSyncError) as raised:
             synchronize(GitRepo(Path("repo"), TOKEN, execute))
 
-        self.assertIn("weichen ab", str(raised.exception))
+        self.assertIn("GitHub differ", str(raised.exception))
         self.assertFalse(any("pull" in argv for argv in [call["argv"] for call in execute.calls]))
 
     def test_list_remote_tags_parses_ls_remote_refs(self):

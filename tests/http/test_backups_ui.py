@@ -63,13 +63,10 @@ class RestorePlanTests(StudioTestBase):
         )
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
-        self.assertIn("Restore blockiert", page)
-        self.assertIn("nicht installiert", page)
+        self.assertIn("ist nicht installiert.", page)
         self.assertIn("demo-app", page)
-        self.assertIn("/srv/demo/data", page)
-        self.assertIn("Kein Merge", page)
-        self.assertIn("<tr><th>Rückweg</th><td>—</td></tr>", page)  # a blocked restore promises no way back
-        self.assertNotIn("Replace-Restore bestätigen", page)
+        self.assertNotIn("Zurück kommst du", page)  # a blocked restore promises no way back
+        self.assertNotIn("/internal-snapshots/restore/confirm", page)
 
     def test_restore_plan_rejects_path_tricks(self):
         response = self.post("/internal-snapshots/restore/plan", snapshot="../escape.tar.age", _csrf=self.csrf())
@@ -89,7 +86,7 @@ class RestorePlanTests(StudioTestBase):
         (hooks / "post-checkout").write_text("#!/bin/sh\n", encoding="utf-8")
         response = self.post("/project-backups/export", _csrf=self.csrf())
         self.assertEqual(response.status_code, 400)
-        self.assertIn("Export der Projektdatei blockiert", response.get_data(as_text=True))
+        self.assertIn("Projektdatei nicht exportiert", response.get_data(as_text=True))
         self.assertFalse((project / "b2-exported-at").exists())
 
     def _import_into_a_fresh_studio(self):
@@ -111,17 +108,17 @@ class RestorePlanTests(StudioTestBase):
     def test_an_imported_project_that_does_not_open_stays_listed_with_the_cause(self):
         upload = self._import_into_a_fresh_studio()
         store = self.app2.config["VPSMITH_CONTAINERS"]
-        with mock.patch.object(store, "open", side_effect=ContainerError("Migration fehlgeschlagen.")):
+        with mock.patch.object(store, "open", side_effect=ContainerError("Migration failed.")):
             response = upload()
         self.assertEqual(response.status_code, 400)
         page = response.get_data(as_text=True)
-        self.assertIn("Die Projektdatei ist importiert, ließ sich aber nicht öffnen: Migration fehlgeschlagen.", page)
+        self.assertIn("Die Projektdatei ist importiert, ließ sich aber nicht öffnen: Migration failed.", page)
         self.assertIn('name="name" value="snap"', page)
         self.assertIsNone(store.current)
 
     def test_the_start_page_of_an_open_project_says_where_import_and_create_are(self):
         page = self.client.get("/").get_data(as_text=True)
-        self.assertIn("Schließe zuerst dieses Projekt.", page)
+        self.assertIn("Schließe dieses Projekt, um ein anderes zu öffnen.", page)
         self.assertNotIn("Importieren und öffnen", page)
 
     def test_deleting_a_safety_point_needs_confirmation(self):
@@ -135,8 +132,8 @@ class RestorePlanTests(StudioTestBase):
         self.assertEqual(response.headers["Location"], "/project-backups?done=snapshot-deleted")
         self.assertFalse(artifact.exists())
         page = self.client.get(response.headers["Location"]).get_data(as_text=True)
-        self.assertIn("Sicherheitspunkt gelöscht.", page)
-        self.assertIn("Noch keine Sicherheitspunkte.", page)
+        self.assertIn("Sicherung gelöscht.", page)
+        self.assertNotIn("demo-app", page)
         missing = self.post(
             "/project-backups/delete-snapshot", snapshot="../x.tar.age", confirmed="yes", _csrf=self.csrf()
         )
@@ -146,7 +143,7 @@ class RestorePlanTests(StudioTestBase):
         (self.internal / "core-1.0.0-foreign.tar.age").write_bytes(b"encrypted to another project key")
         page = self.client.get("/project-backups").get_data(as_text=True)
         self.assertIn("core-1.0.0-foreign.tar.age", page)
-        self.assertIn("nicht lesbar", page)
+        self.assertIn("Nicht lesbar", page)
         self.assertIn("demo-app", page)
 
     def test_import_over_an_existing_project_needs_the_replace_choice(self):
@@ -161,7 +158,9 @@ class RestorePlanTests(StudioTestBase):
 
         refused = upload()
         self.assertEqual(refused.status_code, 400)
-        self.assertIn("Vorhandenes Projekt ersetzen", refused.get_data(as_text=True))
+        page = refused.get_data(as_text=True)
+        self.assertIn("Ein Projekt namens snap gibt es schon.", page)
+        self.assertRegex(page, r'name="replace" value="yes" [^>]*aria-invalid="true"')
         self.assertEqual(upload(replace="yes").status_code, 302)
         replaced = Path(self.app.config["VPSMITH_DATA_DIR"]) / "replaced"
         self.assertEqual(len(list(replaced.iterdir())), 1)

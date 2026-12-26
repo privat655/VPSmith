@@ -7,12 +7,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 import yaml
-from support import StudioTestBase, ansible_vars
+from support import Absent, StudioTestBase, ansible_vars
 
 from vpsmith.platform.gitsync import GitRepo, initialize_repository
 from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.releases import ReleaseRef, ReleaseSource, create_release, materialize_release
-from vpsmith.platform.secrets import ensure_secret_values, load_secrets
+from vpsmith.platform.secrets import load_secrets, merge_secret_values
 from vpsmith.platform.state import load_state, save_state
 
 
@@ -59,7 +59,7 @@ class PlanIntegrityTests(StudioTestBase):
                 target=TargetState(host="203.0.113.1", bootstrap_complete=True, core=ref),
             ),
         )
-        ensure_secret_values(self.project, {"access_key": "initial-secret"}, ())
+        merge_secret_values(self.project, "core-test", {"access_key": "initial-secret"})
         self.executed = []
         popen = subprocess.Popen
 
@@ -120,7 +120,7 @@ class PlanIntegrityTests(StudioTestBase):
 
         earlier = self.plan("earlier", "earlier-secret")
         later = self.plan("later", "later-secret")
-        self.assertEqual(load_secrets(self.project, ("access_key",))["access_key"], "initial-secret")
+        self.assertEqual(load_secrets(self.project, "core-test", ("access_key",))["access_key"], "initial-secret")
         for token in (earlier, later):
             raw = token.split(".")[0]
             envelope = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
@@ -128,7 +128,7 @@ class PlanIntegrityTests(StudioTestBase):
             self.assertNotIn("later-secret", envelope)
         self.assertEqual(self.confirm(earlier).status_code, 303)
         self.assertTrue(all(values["access_key"] == "earlier-secret" for values in self.executed))
-        self.assertEqual(load_secrets(self.project, ("access_key",))["access_key"], "earlier-secret")
+        self.assertEqual(load_secrets(self.project, "core-test", ("access_key",))["access_key"], "earlier-secret")
         count = len(self.executed)
         self.assertEqual(self.confirm(later).status_code, 409)  # state and stored secret changed since
         self.assertEqual(len(self.executed), count)
@@ -143,8 +143,8 @@ class PlanIntegrityTests(StudioTestBase):
             _csrf=self.csrf(),
         )
         page = response.get_data(as_text=True)
-        self.assertIn("neu eingegeben; ersetzt mit der Bestätigung den gespeicherten Wert", page)
-        self.assertIn("Ein ersetzter Secret-Wert ist danach nicht mehr in Studio gespeichert.", page)
+        self.assertIn("neu, ersetzt den gespeicherten Wert", page)
+        self.assertIn("Das alte Secret ist danach nicht mehr gespeichert.", page)
         self.assertNotIn("rotated-secret", page)
         self.client.get("/packages/core-test")  # "Abbrechen" leads back without confirming
         self.assertEqual((self.project / "secrets.age").read_bytes(), stored)
@@ -152,9 +152,32 @@ class PlanIntegrityTests(StudioTestBase):
         self.post("/projects/close", _csrf=self.csrf())
         self.assertEqual(self.app.config["VPSMITH_HELD_SECRETS"], {})  # never outlives its project session
 
+    def test_a_pattern_checks_an_entered_secret_and_leaves_a_stored_one_alone(self):
+        manifest_path = self.repo / "packages/core-test/module.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest["secrets"][0]["pattern"] = ".{40,}"  # longer than the stored value
+        manifest_path.write_text(yaml.safe_dump(manifest))
+        candidate, _ = create_release(ReleaseSource(GitRepo(self.repo, None), remote=False), "core-test")
+
+        def review(secret):
+            return self.post(
+                "/target/core-test/plan/apply",
+                version=candidate.version,
+                form_name="apply",
+                input_setting="old",
+                secret_access_key=secret,
+                _csrf=self.csrf(),
+            )
+
+        self.assertEqual(review("").status_code, 200)
+        self.assertEqual(review("x" * 40).status_code, 200)
+        refused = review("too short")
+        self.assert_response(refused, 400, "Ungültiger Wert: access_key", Absent("too short"))
+        self.assertEqual(self.executed, [])
+
     def test_unused_secret_change_does_not_invalidate_plan(self):
         token = self.plan("next")
-        ensure_secret_values(self.project, {"unused_key": "unrelated-value"}, ())
+        merge_secret_values(self.project, "core-test", {"unused_key": "unrelated-value"})
         self.assertEqual(self.confirm(token).status_code, 303)
 
     def test_update_binds_snapshot_release_secrets_before_any_target_work(self):
@@ -177,7 +200,7 @@ class PlanIntegrityTests(StudioTestBase):
 
         token = update_plan()
         # Another confirmed plan stored a new value of a secret only the snapshot's old release uses.
-        ensure_secret_values(self.project, {"access_key": "changed-old-only-secret"}, ())
+        merge_secret_values(self.project, "core-test", {"access_key": "changed-old-only-secret"})
         with mock.patch("vpsmith.platform.backup_manager.BackupManager.create") as snapshot:
             self.assertEqual(self.confirm(token).status_code, 409)
             snapshot.assert_not_called()
@@ -198,8 +221,8 @@ class PlanIntegrityTests(StudioTestBase):
         ]
         manifest_path.write_text(yaml.safe_dump(manifest))
         package, _ = create_release(ReleaseSource(GitRepo(self.repo, None), remote=False), "core-test")
-        page = self.client.get("/packages/core-test").get_data(as_text=True)
-        for spec in manifest["inputs"]:
+        page = self.post("/target/core-test/plan/apply", version=package.version, _csrf=self.csrf()).text
+        for spec in manifest["inputs"]:  # the review of the update has the fields
             self.assertIn(f'name="input_{spec["id"]}"', page)
         fields = dict(
             version=package.version,
@@ -251,7 +274,7 @@ class PlanIntegrityTests(StudioTestBase):
             apply.assert_not_called()
         self.assertEqual(load_state(self.project).target.core.version, "1.0.0")
         entries = [json.loads(line) for line in (self.project / "history/operations.jsonl").read_text().splitlines()]
-        reported = f"Pflicht-Sicherheitspunkt fehlgeschlagen, das Update lief nicht: {message}"
+        reported = f"The backup before the update failed, the update did not run: {message}"
         self.assertEqual(
             (entries[-1]["operation"], entries[-1]["status"], entries[-1]["error"]), ("apply", "failed", reported)
         )

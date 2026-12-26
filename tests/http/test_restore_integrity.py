@@ -163,16 +163,14 @@ class RestoreIntegrityTests(StudioTestBase):
     def test_empty_snapshot_plan_lists_current_paths_that_execution_deletes(self):
         artifact, _ = self.snapshot()
         page = self.plan(artifact)
-        self.assert_planned(
-            page, "/srv/restore-app/new-data", "ohne Ersatz", "Aktuellen Stand als neuen Sicherheitspunkt sichern"
-        )
+        self.assert_planned(page, "Heutige Daten sichern", "/srv/restore-app/new-data", "fehlt in der Sicherung")
         self.assertEqual(self.confirm(page).status_code, 303)
         self.assertEqual(self.playbooks(), ["stop.yml", "backup.yml", "restore.yml", "apply.yml", "validate.yml"])
         for step in (1, 2):  # the current data is saved, then replaced
             self.assertEqual(self.executed[step][1]["vpsmith_persistent_paths"], ["/srv/restore-app/new-data"])
         self.assertEqual(self.executed[2][1]["vpsmith_archive_paths"], [])  # its release declares no path to extract
         self.assertEqual(load_state(self.project).target.apps[0].version, "1.0.0")
-        [*_, (run, steps)] = runs(read_history(self.project))  # "Aktivitäten" names the restore, its steps below
+        [*_, (run, steps)] = runs(read_history(self.project))  # "Verlauf" names the restore, its steps below
         self.assertEqual((run["operation"], run["status"]), ("restore", "success"))
         self.assertEqual([step["operation"] for step in steps], ["stop", "apply", "validate"])
 
@@ -189,7 +187,6 @@ class RestoreIntegrityTests(StudioTestBase):
 
         with mock.patch.object(gitsync, "_git", side_effect=offline):
             page = self.plan(artifact)
-        self.assertIn("Code-Diff gegenüber dem installierten Stand 2.0.0", page)
         self.assertIn("-version: 2.0.0", page)
         self.assertIn("+version: 1.0.0", page)
 
@@ -209,9 +206,9 @@ class RestoreIntegrityTests(StudioTestBase):
         page = self.plan(artifact)
         self.assert_contains(
             page,
-            "hostname: b.example.com → <strong>a.example.com</strong>",
-            "Die heutigen Werte wendest du danach mit „Konfiguration ändern“ wieder an.",
-            Absent("Code-Diff"),  # the same release: only data and inputs change
+            "Diese Einstellungen gehen auf den alten Stand zurück:",
+            "<strong>hostname</strong><span>b.example.com → a.example.com</span>",
+            Absent("data-diff-review"),  # the same release: only data and inputs change
         )
         self.assertEqual(self.confirm(page).status_code, 303)
         self.assertEqual(load_state(self.project).target.apps[0].input_values, {"hostname": "a.example.com"})
@@ -229,10 +226,8 @@ class RestoreIntegrityTests(StudioTestBase):
         page, events = self.adopt(adopt_snapshot="yes")
         self.assert_contains(
             page,
-            "Bestand vorher sichern",
-            "Bestand als Sicherheitspunkt sichern, wenn unten gewählt",
-            "Rückweg mit „Bestand vorher sichern“: dessen Sicherheitspunkt unter Sicherungen zurückspielen. Ohne: "
-            "Package entfernen",
+            "Zurück kommst du mit der Sicherung der vorhandenen Daten.",
+            "Vorhandene Daten vorher sichern.",
         )
         self.assertIn('"status": "success"', events)
         names = self.playbooks()
@@ -252,7 +247,7 @@ class RestoreIntegrityTests(StudioTestBase):
         self.assert_contains(
             events,
             '"status": "failed"',
-            "sich nicht sichern, nichts wurde angewendet",  # the stream escapes the ß
+            "not back up the existing data, nothing was installed",
         )
         self.assertNotIn("apply.yml", self.playbooks())
         self.assertEqual(load_state(self.project).target.apps, ())
@@ -265,39 +260,51 @@ class RestoreIntegrityTests(StudioTestBase):
         self.state()
         self.assert_page(
             "/packages/restore-app",
-            "Secrets vom Bestand rückholen",
-            "Ohne Rückholung erzeugt Studio fehlende generierte Secrets neu.",
-            "Version, die auf dem VPS läuft",
+            "Zuerst die Secrets vom Server zurückholen",
+            "Neu erzeugte Secrets können vorhandene Daten unlesbar machen.",
+            "Version auf dem Server",
             'name="version" value="2.0.0"',  # the newest, if the request names no other version
         )
         self.assert_page("/packages/restore-app?version=1.0.0", 'name="version" value="1.0.0"')
         plan = self.post("/target/restore-app/plan/apply", version=older.version, _csrf=self.csrf())
         self.assert_contains(
             plan.get_data(as_text=True),
-            "wird mit der Bestätigung erzeugt. Achtung: Der Bestand auf dem VPS nutzt vermutlich einen eigenen Wert",
-            Absent("Bestand vorher sichern"),  # no persistent paths, nothing to save
+            "Diese Secrets werden neu erzeugt: app_key.",
+            Absent("Vorhandene Daten vorher sichern."),  # no persistent paths, nothing to save
         )
 
+    def test_an_adoption_recovers_the_secrets_before_it_installs_a_draft(self):
+        (self.repo / "packages/restore-app/ansible").mkdir(parents=True, exist_ok=True)
+        (self.repo / "packages/restore-app/ansible/export-secrets.yml").write_text("- hosts: managed\n  tasks: []\n")
+        self.release(Manifest("restore-app", secrets=("app_key",)))
+        self.state()
+        for tag in subprocess.check_output(["git", "tag", "--list"], cwd=self.repo, text=True).split():
+            subprocess.run(["git", "tag", "--delete", tag], cwd=self.repo, check=True, capture_output=True)
+        # The first version comes first, and the page then leads to the secrets.
+        page = self.client.get("/packages/restore-app").get_data(as_text=True)
+        self.assert_contains(page, "Version anlegen", Absent('id="install"'))
+        plan = self.post("/project/release/restore-app/plan", form_name="apply", _csrf=self.csrf())
+        self.assert_contains(plan.get_data(as_text=True), "anlegen", Absent("/target/confirm"))
+
     def test_a_secret_recovery_replaces_a_stored_value_only_after_a_confirmation(self):
-        from vpsmith.platform.secrets import ensure_secret_values, load_secrets
+        from vpsmith.platform.secrets import load_secrets, merge_secret_values
 
         (self.repo / "packages/restore-app/ansible").mkdir(parents=True, exist_ok=True)
         (self.repo / "packages/restore-app/ansible/export-secrets.yml").write_text(STUB_PLAYBOOK)
         self.state(self.release(Manifest("restore-app", secrets=("app_key", "db_password"))))
-        ensure_secret_values(self.project, {"app_key": "stored"}, ())
+        merge_secret_values(self.project, "restore-app", {"app_key": "stored"})
         on_target = {"app_key": "from-target", "db_password": "only-on-target"}
         self.enterContext(mock.patch.object(BackupManager, "_recovered_secrets", return_value=on_target))
-        stored = lambda: load_secrets(self.project, ("app_key", "db_password"))
+        stored = lambda: load_secrets(self.project, "restore-app", ("app_key", "db_password"))
 
         response = self.post("/secrets/export/restore-app", _csrf=self.csrf())
         self.assertIn('"status": "success"', self.events(response))
         self.assertEqual(stored(), {"app_key": "stored", "db_password": "only-on-target"})
         self.assert_page(
             response.headers["Location"] + "/result",
-            "Zurückgeholt: db_password",
-            "Abweichend, nicht übernommen:</strong> app_key",
+            "<strong>Zurückgeholt</strong><span>db_password</span>",
+            "<strong>Abweichend, nicht übernommen</strong><span>app_key</span>",
             'name="replace" value="yes"',
-            Absent("Alle deklarierten Secrets sind zurückgeholt."),
         )
         unconfirmed = self.post("/secrets/export/restore-app", replace="yes", _csrf=self.csrf())
         self.assert_response(
@@ -309,8 +316,7 @@ class RestoreIntegrityTests(StudioTestBase):
         self.assertEqual(stored(), on_target)
         self.assert_page(
             response.headers["Location"] + "/result",
-            "Zurückgeholt: app_key, db_password",
-            "Alle deklarierten Secrets sind zurückgeholt.",
+            "<strong>Zurückgeholt</strong><span>app_key, db_password</span>",
             Absent("Abweichend"),
         )
 
@@ -318,7 +324,7 @@ class RestoreIntegrityTests(StudioTestBase):
         artifact, current = self.snapshot(requires=("helper-app",))
         page = self.plan(artifact)
         self.assert_planned(
-            page, "Restore blockiert", "requires missing app helper-app", Absent("Replace-Restore bestätigen")
+            page, 'role="alert"', "braucht die App helper-app", Absent("/internal-snapshots/restore/confirm")
         )
         self.state(current, self.helper)
         self.assertEqual(self.confirm(self.plan(artifact)).status_code, 303)
@@ -338,7 +344,6 @@ class RestoreIntegrityTests(StudioTestBase):
         for day, archive in enumerate((artifact, *newer), start=1):  # the chosen one is the oldest of five
             self.date(archive, f"2026-01-0{day}T00:00:00+00:00")
         page = self.plan(artifact)
-        self.assertNotIn("Zuerst Sicherheitspunkt", page)  # no separate run before the restore any more
         self.assertEqual(self.confirm(page).status_code, 303)
         remaining = {path.name for path in (self.backups / "internal").iterdir()}
         self.assertEqual(len(remaining), RETENTION + 1)  # the new one, and the restored one beyond the five
@@ -368,8 +373,8 @@ class RestoreIntegrityTests(StudioTestBase):
         page = self.plan(lost)
         self.assert_contains(
             page,
-            Absent("Aktuellen Stand als neuen Sicherheitspunkt sichern"),
-            "Auf dem neuen Ziel liegen noch keine Daten dieses Packages",
+            Absent("Heutige Daten sichern"),
+            "Auf dem Server gibt es keine Daten, die verloren gehen.",
         )
         self.assertEqual(self.confirm(page).status_code, 303)
         self.assertEqual(self.playbooks(), ["stop.yml", "restore.yml", "apply.yml", "validate.yml"])
@@ -381,17 +386,17 @@ class RestoreIntegrityTests(StudioTestBase):
         for operation, package in (("bootstrap", self.core), ("apply", self.core), ("apply", current)):
             self.record(operation, package)
         overview = self.client.get("/target").get_data(as_text=True)
-        self.assertIn("Neuaufbau: Daten von restore-app zurückspielen", overview)
+        self.assertIn("Neuer Server: Daten von", overview)
         form = re.search(r'action="/internal-snapshots/restore/plan">(.*?)</form>', overview, re.S)[1]
         self.assertIn(f'name="snapshot" value="{lost.name}"', form)  # this safety point, not the older one
-        self.assertIn("Restore planen", form)
-        self.assertIn("Auf dem neuen Ziel liegen noch keine Daten dieses Packages", self.plan(lost))
+        self.assertIn("Sicherung ansehen", form)
+        self.assertIn("Auf dem Server gibt es keine Daten, die verloren gehen.", self.plan(lost))
 
     def test_a_restore_whose_safety_point_fails_does_not_run(self):
         artifact, _ = self.snapshot()
         self.failing = {"backup.yml"}
         response = self.send_confirmation(self.plan(artifact))
-        self.assert_failed(response, "Sicherheitspunkt des aktuellen Stands fehlgeschlagen, der Restore lief nicht")
+        self.assert_failed(response, "The backup of the current state failed, the restore did not run")
         self.assertEqual(self.playbooks(), ["stop.yml", "backup.yml", "start.yml"])
         self.assertEqual(load_state(self.project).target.apps[0].version, "2.0.0")
 
@@ -399,7 +404,7 @@ class RestoreIntegrityTests(StudioTestBase):
         self.state(self.helper)
         self.failing = {"validate.yml"}
         response = self.post(f"/internal-snapshots/{self.helper.id}", _csrf=self.csrf())
-        self.assert_failed(response, "bestand die Prüfung nach dem Sicherheitspunkt nicht; der Sicherheitspunkt bleibt")
+        self.assert_failed(response, "did not pass its check after the backup; the backup stays")
         self.assertEqual(len(list((self.backups / "internal").glob("helper-app-*.tar.age"))), 1)
         [(run, steps)] = runs(read_history(self.project))
         self.assertEqual((run["operation"], run["status"]), ("snapshot", "partial"))
@@ -422,9 +427,9 @@ class RestoreIntegrityTests(StudioTestBase):
         artifact, _ = self.snapshot()
         # In this order the state stays restorable: only a passed apply records the restored release.
         for failing, reached in (
-            ("restore.yml", "restore-app ist gestoppt, die Pfade können teilweise gelöscht sein"),
-            ("apply.yml", "die Daten sind bereits ersetzt, restore-app läuft womöglich nicht"),
-            ("validate.yml", "Daten und Freigabe 1.0.0 sind zurückgespielt, nur die Prüfung schlug fehl"),
+            ("restore.yml", "restore-app is stopped, and its paths can be partly deleted"),
+            ("apply.yml", "the data is already replaced, restore-app may not run"),
+            ("validate.yml", "the data and version 1.0.0 are restored, only the check failed"),
         ):
             with self.subTest(failing=failing):
                 self.failing = {failing}

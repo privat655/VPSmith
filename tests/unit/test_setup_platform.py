@@ -2,7 +2,7 @@ import unittest
 
 from vpsmith.platform.bootstrap import BOOTSTRAP_HINTS, classify_bootstrap, classify_failure
 from vpsmith.platform.model import GitSource, State, TargetState
-from vpsmith.platform.overview import Station, stations
+from vpsmith.platform.overview import setup_steps
 
 
 def state(*, source=True, target=None):
@@ -24,46 +24,28 @@ def target(*, bootstrap=False, core=False, apps=False):
     )
 
 
-class StationsTests(unittest.TestCase):
-    def test_first_open_station_is_active_rest_open(self):
-        result = stations(state(), has_released_core=False)
-        statuses = [item.status for item in result]
-        self.assertEqual(statuses, ["done", "done", "active", "open", "open", "open", "open"])
-        self.assertEqual(result[2].href, "/setup")
+class SetupStepsTests(unittest.TestCase):
+    def assert_steps(self, steps, *statuses):
+        self.assertEqual([name for name, _status in steps], ["source", "core", "server", "connect", "install"])
+        self.assertEqual([status for _name, status in steps], list(statuses))
 
-    def test_pending_stations_use_imperative_actions(self):
-        result = stations(state(), has_released_core=False)
-        self.assertEqual(
-            [item.action for item in result],
-            [
-                "Projekt anlegen",
-                "Package-Quelle verbinden",
-                "Core-Freigabe erstellen",
-                "Ziel-VPS verbinden",
-                "Bootstrap prüfen",
-                "Core anwenden",
-                "Erste App installieren",
-            ],
-        )
+    def test_the_first_step_that_is_not_done_is_active(self):
+        self.assert_steps(setup_steps(state(source=False), False), "active", "open", "open", "open", "open")
+        self.assert_steps(setup_steps(state(), False), "done", "active", "open", "open", "open")
+        self.assert_steps(setup_steps(state(), True), "done", "done", "active", "open", "open")
+        self.assert_steps(setup_steps(state(target=target()), True), "done", "done", "done", "active", "open")
+        connected = state(target=target(bootstrap=True))
+        self.assert_steps(setup_steps(connected, True), "done", "done", "done", "done", "active")
 
-    def test_bootstrap_station_active_with_target(self):
-        result = stations(state(target=target()), has_released_core=True)
-        by_label = {item.label: item.status for item in result}
-        self.assertEqual(by_label["Package-Quelle verbunden"], "done")
-        self.assertEqual(by_label["Ziel-VPS verbunden"], "done")
-        self.assertEqual(by_label["Bootstrap geprüft"], "active")
-        self.assertEqual(by_label["Core angewendet"], "open")
+    def test_an_adopted_server_without_a_core_version_goes_back_to_the_core_step(self):
+        self.assert_steps(setup_steps(state(target=target()), False), "done", "active", "done", "open", "open")
 
-    def test_all_done_when_core_and_app_installed(self):
-        result = stations(state(target=target(bootstrap=True, core=True, apps=True)), has_released_core=True)
-        self.assertTrue(all(item.status == "done" for item in result))
-        self.assertTrue(all(isinstance(item, Station) for item in result))
+    def test_a_new_server_for_an_installed_core_only_needs_the_connection(self):
+        moved = state(target=target(core=True, apps=True))
+        self.assert_steps(setup_steps(moved, False), "done", "done", "done", "active", "done")
 
-    def test_core_release_missing_is_first_open_with_existing_target(self):
-        result = stations(state(target=target()), has_released_core=False)
-        by_label = {item.label: item.status for item in result}
-        self.assertEqual(by_label["Core-Freigabe erstellt"], "active")
-        self.assertEqual(by_label["Bootstrap geprüft"], "open")
+    def test_no_steps_are_left_when_the_core_is_installed(self):
+        self.assertEqual(setup_steps(state(target=target(bootstrap=True, core=True)), False), ())
 
 
 class BootstrapClassificationTests(unittest.TestCase):

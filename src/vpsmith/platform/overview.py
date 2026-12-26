@@ -45,8 +45,8 @@ class PackageHealth:
 @dataclass(frozen=True, slots=True)
 class NextAction:
     kind: str  # connect_source, adopt_core_release, configure_target, git_unreachable, git_diverged, bootstrap,
-    # apply_core, rebuild_apply, rebuild_first_app, rebuild_restore, update, validation_failed, stale_validation,
-    # all_clear
+    # adopt_core, apply_core, rebuild_apply, rebuild_first_app, rebuild_restore, install_failed, validation_failed,
+    # update, waiting, stale_validation, all_clear
     package_id: str | None = None
     version: str | None = None
     failed_package_id: str | None = None
@@ -64,6 +64,8 @@ class OverviewFacts:
     latest_releases: dict  # the newest release of each package
     has_released_core: bool
     snapshots: tuple | list = ()  # the safety points, newest first (``BackupManager.snapshots``)
+    waiting: tuple = ()  # the packages with a draft or a release that is not on the target yet
+    failed_installs: tuple = ()  # the packages whose last install failed (``failed_install``)
 
     @property
     def target(self):
@@ -72,12 +74,12 @@ class OverviewFacts:
 
 @dataclass(frozen=True, slots=True)
 class Offer:
-    """The apply a package page offers: a release (by version, and tag when known), its inputs and the label."""
+    """The apply a package page offers: a release (by version, and tag when known), its inputs and its kind."""
 
     version: str
     tag: str | None
     inputs: dict
-    label: str
+    kind: str  # install, update, adopt (the core of an adopted VPS) or rebuild (the installed release on a new target)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,41 +124,21 @@ class Rebuild:
         return bool(self.apply or self.restore)
 
 
-@dataclass(frozen=True, slots=True)
-class Station:
-    label: str  # past tense, shown once done
-    status: str  # done, active, open
-    href: str = ""
-    action: str = ""  # imperative, shown while not done
-
-
-def stations(state: State, has_released_core: bool) -> tuple[Station, ...]:
-    stations, active_seen = [], False
-    for label, action, done, href in _checklist(state, has_released_core):
-        status = "done" if done else ("open" if active_seen else "active")
-        active_seen = active_seen or not done
-        stations.append(Station(label, status, href, action))
-    return tuple(stations)
-
-
-def _checklist(state, has_released_core):
-    """The stations of the setup in order: (label when done, label while not done, done, link)."""
+def setup_steps(state: State, has_released_core: bool) -> tuple[tuple[str, str], ...]:
+    """The steps of the setup in order, each as (name, "done", "active" or "open"). Empty when all steps are done."""
     target = state.target
-    core = target and (target.core or target.desired_core)
-    return (
-        ("Projekt angelegt", "Projekt anlegen", True, ""),
-        ("Package-Quelle verbunden", "Package-Quelle verbinden", state.source is not None, "/setup"),
-        ("Core-Freigabe erstellt", "Core-Freigabe erstellen", has_released_core, "/setup"),
-        ("Ziel-VPS verbunden", "Ziel-VPS verbinden", target is not None, "/setup"),
-        ("Bootstrap geprüft", "Bootstrap prüfen", _bootstrapped(target), "/setup"),
-        (
-            "Core angewendet",
-            "Core anwenden",
-            target is not None and target.core is not None,
-            f"/packages/{core.id}" if core else "/packages",
-        ),
-        ("Erste App installiert", "Erste App installieren", bool(target is not None and target.apps), "/packages"),
+    core_installed = target is not None and target.core is not None
+    steps = (
+        ("source", state.source is not None),
+        ("core", has_released_core or core_installed),
+        ("server", target is not None),
+        ("connect", _bootstrapped(target)),
+        ("install", core_installed),
     )
+    active = next((name for name, done in steps if not done), None)
+    if active is None:
+        return ()
+    return tuple((name, "done" if done else "active" if name == active else "open") for name, done in steps)
 
 
 def summarize_git(status, error):
@@ -224,7 +206,7 @@ def _installed_ref(target, package_id):
 
 
 def rebuild(state, history, snapshots=()):
-    """After "Ziel neu setzen" and a new bootstrap: the steps that bring the installed state back.
+    """After the change to a new server and its bootstrap: the steps that bring the installed state back.
 
     ``snapshots`` are the project's safety points, newest first (``BackupManager.snapshots``).
     """
@@ -299,6 +281,18 @@ def last_validation(history, package_id=None):
     return None
 
 
+def failed_install(history, package_id):
+    """The entry of the last install of the package on the current target, if it failed. A remove clears it."""
+    for entry in reversed(current_target(history)):
+        if entry.get("package_id") != package_id:
+            continue
+        if entry.get("operation") == "apply":
+            return entry if entry.get("status") == "failed" else None
+        if _succeeded(entry, "remove"):
+            return None
+    return None
+
+
 def previous_version(history, package_id, installed_version):
     """The version an update came from: the newest applied here before, older than the installed one."""
     installed = version_key(installed_version)
@@ -365,10 +359,10 @@ def install_offer(state, package, releases, context=_NO_CONTEXT):
 def _update_offer(ref, latest, rebuilding):
     """The offer for an installed package: in a rebuild its installed release, at other times a newer release."""
     if ref.id in rebuilding:  # a rebuild applies the installed version first (workflows.check_apply)
-        return Offer(ref.version, ref.release_tag, ref.input_values, "Neuaufbau: anwenden"), None
+        return Offer(ref.version, ref.release_tag, ref.input_values, "rebuild"), None
     if latest is None or latest[0] == ref.version:
         return None, None
-    return Offer(*latest, ref.input_values, f"Auf {latest[0]} aktualisieren"), None
+    return Offer(*latest, ref.input_values, "update"), None
 
 
 def _app_offer(target, package, latest):
@@ -377,7 +371,7 @@ def _app_offer(target, package, latest):
         return None, None
     if target.core is None or package.core != target.core.id:
         return None, "no_core"
-    return Offer(*latest, {}, "Installieren"), None
+    return Offer(*latest, {}, "install"), None
 
 
 def _core_offer(target, package, latest):
@@ -390,20 +384,20 @@ def _core_offer(target, package, latest):
         return None, "bootstrap_first"
     desired = target.desired_core
     if desired is None:
-        return (None, None) if latest is None else (Offer(*latest, {}, "Bestand übernehmen"), None)
+        return (None, None) if latest is None else (Offer(*latest, {}, "adopt"), None)
     if desired.id != package.id:
         return None, None
     # Its newest release, as for an update: the version of the Cloud-init is only the start of the target.
     if latest is None:
         return None, "desired_missing"
-    return Offer(*latest, desired.input_values, "Core anwenden"), None
+    return Offer(*latest, desired.input_values, "install"), None
 
 
 def rollback(package, operation, installed_version, *, snapshot):
     """The way back from a planned apply or remove, as Studio can actually offer it.
 
     An update with a safety point goes back by restoring it. One without (no persistent paths on either side)
-    goes back to the installed version, which the package page then offers as "Zurück" (``previous_version``).
+    goes back to the installed version, which the package page then offers as the way back (``previous_version``).
     A Core cannot be removed, so its first apply is corrected by a fixed release.
     """
     if operation == "remove":  # with a safety point of its data (workflows.saves_before_remove)
@@ -436,7 +430,7 @@ def package_step(offer, hint, facts):
 
 def next_action(facts):
     """The one step the overview leads to: the target's own steps (bootstrap, first Core, rebuild), then a failing
-    package, then Git, updates and due checks.
+    package, then Git, updates, waiting packages and due checks.
 
     The first two need no GitHub, and a Git state must not hide them; the overview shows the GitHub status anyway.
     """
@@ -445,6 +439,8 @@ def next_action(facts):
     step = _target_step(facts)
     if step is not None:
         return step
+    if facts.failed_installs:
+        return NextAction("install_failed", package_id=facts.failed_installs[0])
     health = package_health(facts.state, facts.history, facts.latest_releases)
     failed = _failed_step(health)
     if failed is not None:
@@ -453,7 +449,7 @@ def next_action(facts):
         return NextAction("git_" + facts.git.kind)
     if facts.target is None:
         return NextAction("configure_target" if facts.has_released_core else "adopt_core_release")
-    return _upkeep_step(health)
+    return _upkeep_step(health, facts.waiting)
 
 
 def _target_step(facts):
@@ -499,11 +495,13 @@ def _failed_step(health):
     return NextAction("validation_failed", failed_package_id=failed.package_id)
 
 
-def _upkeep_step(health):
-    """The first update, then the first check that is due."""
+def _upkeep_step(health, waiting):
+    """The first update, then the first package that waits for its install, then the first check that is due."""
     update = next((item for item in health if item.update_available), None)
     if update is not None:
         return NextAction("update", package_id=update.package_id, version=update.latest_version)
+    if waiting:
+        return NextAction("waiting", package_id=waiting[0])
     due = next((item for item in health if item.validation_due), None)
     if due is None:
         return NextAction("all_clear")

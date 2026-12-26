@@ -24,8 +24,8 @@ COMMON_FIELDS = {
     "secrets",
     "persistent_paths",
 }
-INPUT_FIELDS = {"id", "type", "required", "default", "choices", "label", "help"}
-SECRET_FIELDS = {"id", "source", "label", "help"}
+INPUT_FIELDS = {"id", "type", "required", "default", "choices", "pattern", "label", "help"}
+SECRET_FIELDS = {"id", "source", "pattern", "label", "help"}
 INPUT_VALUE_TYPES = {"string": str, "integer": int, "boolean": bool, "choice": str}
 INPUT_TYPES = set(INPUT_VALUE_TYPES)
 SECRET_SOURCES = {"generated", "user"}
@@ -61,6 +61,7 @@ class InputSpec:
     choices: tuple[object, ...] = ()
     label: str | None = None
     help: str | None = None
+    pattern: str | None = None  # the regular expression that the whole text of the form must match
 
     def validate_value(self, value: object) -> None:
         valid = type(value) is INPUT_VALUE_TYPES.get(self.type) and (self.type != "choice" or value in self.choices)
@@ -74,6 +75,7 @@ class SecretSpec:
     source: str
     label: str | None = None
     help: str | None = None
+    pattern: str | None = None  # as for an input
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,11 +283,32 @@ def _parse_input(input_id: str, item: dict) -> InputSpec:
         choices=tuple(choices),
         label=_optional_text(item.get("label"), f"input {input_id} label"),
         help=_optional_text(item.get("help"), f"input {input_id} help"),
+        pattern=_pattern(item.get("pattern"), f"input {input_id}", allowed=input_type == "string"),
     )
     _check_choices(spec)
     if spec.default is not None:
         spec.validate_value(spec.default)
+        if spec.default and not matches(spec, spec.default):
+            raise PackageError(f"input {input_id} default does not match its pattern")
     return spec
+
+
+def _pattern(value: object, name: str, *, allowed: bool) -> str | None:
+    if value is None:
+        return None
+    if not allowed:
+        raise PackageError(f"{name} pattern is only allowed for string inputs and user secrets")
+    pattern = _text(value, f"{name} pattern")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise PackageError(f"{name} pattern is not a valid regular expression: {exc}") from exc
+    return pattern
+
+
+def matches(spec: InputSpec | SecretSpec, value: str) -> bool:
+    """True if a text for the form field fits. Studio tells a wrong value there, before it changes anything."""
+    return spec.pattern is None or re.fullmatch(spec.pattern, value) is not None
 
 
 def _check_choices(spec: InputSpec) -> None:
@@ -316,6 +339,7 @@ def _parse_secrets(raw: object) -> tuple[SecretSpec, ...]:
                 source=source,
                 label=_optional_text(item.get("label"), f"secret {secret_id} label"),
                 help=_optional_text(item.get("help"), f"secret {secret_id} help"),
+                pattern=_pattern(item.get("pattern"), f"secret {secret_id}", allowed=source == "user"),
             )
         )
     return tuple(result)

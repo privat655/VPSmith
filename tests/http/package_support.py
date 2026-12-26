@@ -12,7 +12,7 @@ from vpsmith.platform import gitsync
 from vpsmith.platform.history import HistoryEntry, append_history
 from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.releases import adopt_repository_releases
-from vpsmith.platform.secrets import ensure_secret_values
+from vpsmith.platform.secrets import merge_secret_values
 from vpsmith.platform.state import load_state, save_state
 
 PAT_SECRET = "__vpsmith_github_pat"
@@ -71,7 +71,7 @@ class PackageTestBase(StudioTestBase):
         git("push", "--set-upstream", "origin", "main", cwd=self.repo)
         source = GitSource(kind="github", username="u", repository="r")
         save_state(self.project, State(project_name="pkg", source=source))
-        ensure_secret_values(self.project, {PAT_SECRET: "dummy"}, ())
+        merge_secret_values(self.project, None, {PAT_SECRET: "dummy"})
 
     def write_package(self, version="1.0.0", manifest=None):
         package = self.repo / "packages" / "demo-app"

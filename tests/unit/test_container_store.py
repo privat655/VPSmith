@@ -36,7 +36,7 @@ class ContainerStoreTests(unittest.TestCase):
 
     def test_password_limit_counts_utf8_bytes(self):
         ContainerStore._validate_password("ä" * 512)
-        with self.assertRaisesRegex(ContainerError, "1024 Byte"):
+        with self.assertRaisesRegex(ContainerError, "1024 bytes"):
             ContainerStore._validate_password("ä" * 513)
 
     def test_a_changed_password_seals_the_project_and_only_it_opens_it_then(self):
@@ -45,9 +45,9 @@ class ContainerStoreTests(unittest.TestCase):
         with self.store.export_config_backup() as exported:
             old_export.write_bytes(exported.read())
         for current, new, message in (
-            ("wrong password!!", "brand new password", "bisherige Projekt-Passwort stimmt nicht"),
-            (PASSWORD, "too short", "mindestens 12 Zeichen"),
-            (PASSWORD, PASSWORD, "gleicht dem bisherigen"),
+            ("wrong password!!", "brand new password", "current project password is wrong"),
+            (PASSWORD, "too short", "at least 12 characters"),
+            (PASSWORD, PASSWORD, "same as the current one"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(ContainerError, message):
                 self.store.change_password(current, new)
@@ -142,7 +142,7 @@ class ContainerStoreTests(unittest.TestCase):
         (project.path / "newer.txt").write_text("after the export\n", encoding="utf-8")
         self.store.close()
         current = (self.data / "projects" / "alpha.vpsmith.age").read_bytes()
-        with self.assertRaisesRegex(ContainerError, "existiert bereits"):
+        with self.assertRaisesRegex(ContainerError, "already exists"):
             self.store.import_config_backup(older, PASSWORD)
         self.assertEqual(self.store.import_config_backup(older, PASSWORD, replace=True), "alpha")
         [kept] = (self.data / "replaced").iterdir()

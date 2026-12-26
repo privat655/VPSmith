@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% from "_macros.html" import diff_review with context %}
-{% block title %}Freigabe-Vergleich{% endblock %}
+{% set active_area = "packages" %}
+{% block title %}{{ package_id }} {{ new_version }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endblock %}
 {% block content %}
-  <h1>{{ package_id }}: {{ old_version or 'leer' }} → {{ new_version }}</h1>
-  {% call diff_review(diff, 'Keine Inhaltsänderung zwischen den Freigaben.') %}
-    <a class="button secondary small" href="/packages/{{ package_id }}">Zurück zum Package</a>
-  {% endcall %}
+  <div class="head"><h1>{{ package_id }} {% if old_version %}{{ old_version }} → {% endif %}{{ new_version }}</h1><a class="button" href="/packages/{{ package_id }}">{{ _("Zurück") }}</a></div>
+  {{ diff_review(diff) }}
+  {% if not diff.strip() %}<p class="aside">{{ _("Keine Änderung.") }}</p>{% endif %}
 {% endblock %}
 {% block scripts %}<script src="/static/vendor/diff2html.min.js"></script>{% endblock %}

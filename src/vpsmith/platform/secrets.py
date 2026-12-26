@@ -2,12 +2,14 @@ import json
 import os
 import secrets
 import tempfile
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
 from .files import replace_durably, sync_directory
 from .tools import run
 
+# A secret of the project itself. `None` in place of the package id selects it.
 GITHUB_PAT_SECRET = "__vpsmith_github_pat"
 
 
@@ -15,26 +17,32 @@ class SecretsError(RuntimeError):
     """Secret material cannot be prepared safely for an operation."""
 
 
-def load_secrets(data_dir: Path, requested_ids, *, execute=run) -> dict[str, str]:
+def _key(package_id: str | None, secret_id: str) -> str:
+    """The key of a value in `secrets.age`. Each package has its own values: two packages can use the same secret id."""
+    return secret_id if package_id is None else f"{package_id}/{secret_id}"
+
+
+def load_secrets(data_dir: Path, package_id: str | None, requested_ids, *, execute=run) -> dict[str, str]:
     requested = tuple(dict.fromkeys(requested_ids))
     if not requested:
         return {}
     raw = _load_secret_map(Path(data_dir), execute=execute)
     result = {}
     for secret_id in requested:
-        value = raw.get(secret_id)
+        value = raw.get(_key(package_id, secret_id))
         if not isinstance(value, str):
             raise SecretsError(f"missing secret value for {secret_id}")
         result[secret_id] = value
     return result
 
 
-def load_optional_secrets(data_dir: Path, requested_ids, *, execute=run) -> dict[str, str]:
+def load_optional_secrets(data_dir: Path, package_id: str | None, requested_ids, *, execute=run) -> dict[str, str]:
     requested = tuple(dict.fromkeys(requested_ids))
     if not requested or not (Path(data_dir) / "secrets.age").exists():
         return {}
     raw = _load_secret_map(Path(data_dir), execute=execute)
-    return {secret_id: raw[secret_id] for secret_id in requested if isinstance(raw.get(secret_id), str)}
+    found = {secret_id: raw.get(_key(package_id, secret_id)) for secret_id in requested}
+    return {secret_id: value for secret_id, value in found.items() if isinstance(value, str)}
 
 
 def local_age_recipient(data_dir: Path, *, execute=run) -> str:
@@ -107,24 +115,45 @@ def _is_non_empty_single_line(value: str) -> bool:
     return bool(value) and not any(character in value for character in "\n\r\x00")
 
 
-def ensure_secret_values(data_dir: Path, supplied: dict[str, str], generated_ids, *, execute=run) -> None:
-    """Persist supplied secrets and create any missing package-declared generated secrets."""
-    check_secret_values(supplied)
+def merge_secret_values(data_dir: Path, package_id: str | None, values: dict[str, str], *, execute=run) -> None:
+    """Persist the values. The other values of the project stay as they are."""
+    check_secret_values(values)
     data_dir = Path(data_dir)
     stored = _load_secret_map(data_dir, execute=execute) if (data_dir / "secrets.age").exists() else {}
-    wanted = stored | supplied
-    for secret_id in dict.fromkeys(generated_ids):
-        if secret_id not in wanted:
-            wanted[secret_id] = secrets.token_urlsafe(32)
+    wanted = stored | {_key(package_id, secret_id): value for secret_id, value in values.items()}
     if wanted != stored:
         _write_secret_map(data_dir, wanted, execute=execute)
 
 
-def merge_secret_values(data_dir: Path, values: dict[str, str], *, execute=run) -> None:
-    ensure_secret_values(data_dir, values, (), execute=execute)
+def generate_missing_secrets(data_dir: Path, package_id: str, secret_ids, *, execute=run) -> None:
+    """Make a random value for each of the secrets that the project does not have yet."""
+    secret_ids = tuple(secret_ids)
+    stored = load_optional_secrets(data_dir, package_id, secret_ids, execute=execute)
+    fresh = {secret_id: secrets.token_urlsafe(32) for secret_id in secret_ids if secret_id not in stored}
+    if fresh:
+        merge_secret_values(data_dir, package_id, fresh, execute=execute)
 
 
-def delete_secret_values(data_dir: Path, secret_ids, *, execute=run) -> None:
+def split_secret_values(data_dir: Path, declared: Mapping[str, Iterable[str]], *, execute=run) -> None:
+    """Give each package of `declared` its own copy of the values that the project kept by the secret id alone.
+
+    A value that no package declares stays as it is: the GitHub token, or a value of a release that is gone.
+    """
+    data_dir = Path(data_dir)
+    if not (data_dir / "secrets.age").exists():
+        return
+    stored = _load_secret_map(data_dir, execute=execute)
+    owners = [
+        (package_id, secret_id) for package_id, ids in declared.items() for secret_id in ids if secret_id in stored
+    ]
+    if owners:
+        copies = {_key(*owner): stored[owner[1]] for owner in owners}
+        moved = {secret_id for _package_id, secret_id in owners}
+        kept = {key: value for key, value in stored.items() if key not in moved}
+        _write_secret_map(data_dir, kept | copies, execute=execute)
+
+
+def delete_secret_values(data_dir: Path, package_id: str, secret_ids, *, execute=run) -> None:
     secret_ids = tuple(dict.fromkeys(secret_ids))
     if not secret_ids:
         return
@@ -133,7 +162,7 @@ def delete_secret_values(data_dir: Path, secret_ids, *, execute=run) -> None:
         return
     current = _load_secret_map(data_dir, execute=execute)
     for secret_id in secret_ids:
-        current.pop(secret_id, None)
+        current.pop(_key(package_id, secret_id), None)
     _write_secret_map(data_dir, current, execute=execute)
 
 

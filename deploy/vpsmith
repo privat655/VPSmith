@@ -172,7 +172,7 @@ answers() { # Studio answers HTTP (403 without the access cookie); bash needs no
 studio_start() { # dir: the resolved active version
     install -d -m 0700 "$logs" "$runtime"
     rm -f "$runtime/access" "$runtime/ticket"
-    ! answers || die "port $port is already in use; set VPSMITH_PORT and reinstall, or stop the other server."
+    ! answers || die "port $port is already in use. Stop the other server, or change the port of Studio: run vpsmith uninstall (keeps your projects), then VPSMITH_PORT=<port> bash deploy/vpsmith install from a checkout."
     # A session of its own: closing the terminal does not stop Studio; `vpsmith stop` does.
     PATH=$1/venv/bin:$PATH ANSIBLE_HOME=$1/ansible ANSIBLE_COLLECTIONS_PATH=$1/collections \
         VPSMITH_DATA_DIR=$data VPSMITH_PORT=$port VPSMITH_ACCESS_FILE=$runtime/access \

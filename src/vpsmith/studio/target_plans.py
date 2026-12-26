@@ -50,7 +50,7 @@ def confirm_host_key_reset(ws: Workspace, _payload: dict):
         abort(400, "host-key reset confirmation is required")
     target = ws.target
     reset_known_host(ws.path, target)
-    text = f"Host-Key von {target.host}:{target.port} vergessen; der nächste Kontakt nimmt den neuen an.\n"
+    text = f"Forgot the host key of {target.host}:{target.port}; the next contact accepts the new one.\n"
     record_action(ws.path, "host-key-reset", text)
     persist_project()
     return redirect("/settings?done=host-key-reset")
@@ -65,20 +65,16 @@ def confirm_retarget(ws: Workspace, payload: dict):
     if request.form.get("confirmed") != "yes":
         abort(
             400,
-            "Bestätige, dass es derselbe Server ist."
+            "Confirm that it is the same server."
             if same_server
-            else "Bestätige, dass dieses Projekt den bisherigen VPS nicht mehr verwaltet.",
+            else "Confirm that this project no longer manages the current server.",
         )
     current = ws.target
     if not bootstrapped(ws) or address(current) != payload["from"]:
-        abort(409, "Das Ziel hat sich seit dem Plan geändert. Erstelle den Plan neu.")
+        abort(409, "The server changed since the review. Review it again.")
     connection = AnsibleTarget(*payload["to"])
     if same_server:
-        return start_stream(
-            "Verbindung wechseln (gleicher Server)",
-            lambda emit: workflows.move_connection(ws, connection, emit),
-            operation="move-connection",
-        )
+        return start_stream("move-connection", lambda emit: workflows.move_connection(ws, connection, emit))
     return _new_server(ws, current, connection)
 
 
@@ -87,10 +83,10 @@ def _new_server(ws: Workspace, current: AnsibleTarget, new: AnsibleTarget):
     try:
         ws.retarget(new)
     except (BootstrapError, GitSyncError, PackageError) as exc:
-        abort(409, f"Cloud-init ließ sich aus der installierten Core-Freigabe nicht erzeugen: {exc}")
+        abort(409, f"Could not generate the cloud-init from the installed Core: {exc}")
     text = (
-        f"Neuer Server: {current.user}@{current.host}:{current.port} → {new.user}@{new.host}:{new.port}. "
-        "Host-Keys beider Adressen vergessen, Cloud-init neu erzeugt, Bootstrap zurückgesetzt.\n"
+        f"New server: {current.user}@{current.host}:{current.port} → {new.user}@{new.host}:{new.port}. "
+        "Forgot the host keys of both addresses, generated the cloud-init again, reset the connection check.\n"
     )
     record_action(ws.path, "retarget", text)
     persist_project()
@@ -102,13 +98,11 @@ def confirm_ssh_key(ws: Workspace, payload: dict):
     if request.form.get("confirmed") != "yes":
         abort(400, "ssh key rotation confirmation is required")
     if address(ws.target) != payload["target"] or project_public_key(ws) != payload["key"]:
-        abort(409, "Ziel oder SSH-Schlüssel haben sich seit dem Plan geändert. Erstelle den Plan neu.")
+        abort(409, "The server or the SSH key changed since the review. Review it again.")
     store = containers()
     opened = store.current
     return start_stream(
-        "SSH-Schlüssel erneuern",
-        lambda emit: workflows.rotate_ssh_key(ws, emit, seal=lambda: store.persist(opened)),
-        operation="ssh-key-rotate",
+        "ssh-key-rotate", lambda emit: workflows.rotate_ssh_key(ws, emit, seal=lambda: store.persist(opened))
     )
 
 

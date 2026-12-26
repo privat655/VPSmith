@@ -82,7 +82,7 @@ class HomeAndProjectTests(StudioTestBase):
 
     def test_every_page_names_the_studio_version_and_its_controller(self):
         pin = yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"][0]["version"]
-        self.assertIn('<footer class="studio-versions">VPSmith ', self.client.get("/").get_data(as_text=True))
+        self.assertIn("<footer>VPSmith ", self.client.get("/").get_data(as_text=True))
         self.create_project()
         page = self.client.get("/setup").get_data(as_text=True)
         self.assertIn(" · ansible-core ", page)
@@ -93,7 +93,7 @@ class HomeAndProjectTests(StudioTestBase):
         home = self.client.get("/").get_data(as_text=True)
         self.assertIn("alpha", home)
         self.assertIn("/target", home)
-        self.assertIn("Projekt fortsetzen", home)
+        self.assertIn("Fortsetzen", home)
 
     def test_project_creation_requires_password_loss_acknowledgement(self):
         page = self.client.get("/").get_data(as_text=True)
@@ -161,7 +161,7 @@ class HomeAndProjectTests(StudioTestBase):
         response = self.post("/projects/open", name="delta", password="wrong-wrong-wrong!", _csrf=self.csrf())
         self.assertEqual(response.status_code, 400)
         page = response.get_data(as_text=True)
-        self.assertIn('id="open-error" role="alert">Passwort falsch oder Datei beschädigt.', page)
+        self.assertIn('id="open-error" role="alert">Falsches Passwort oder beschädigte Datei.', page)
         self.assertIn("aria-invalid", page)
 
     def test_close_persists_and_removes_workspace(self):
@@ -198,11 +198,12 @@ class HomeAndProjectTests(StudioTestBase):
         self.assertIsNone(store.current)
         self.assertEqual(store.unsealed, ("zeta",))
         page = self.client.get("/").get_data(as_text=True)
-        self.assertIn("Unversiegelter Arbeitsbereich: zeta", page)
-        self.assertNotIn("Neues Projekt anlegen", page)
+        self.assertIn("<h2>zeta</h2>", page)
+        self.assertIn('action="/projects/recover"', page)
+        self.assertNotIn('action="/projects/new"', page)
         response = self.post("/projects/open", name="zeta", password=PASSWORD, _csrf=self.csrf())
         self.assertEqual(response.status_code, 400)
-        self.assertIn("versiegeln oder ausdrücklich verwerfen", response.get_data(as_text=True))
+        self.assertIn("Verschlüssele oder verwirf es zuerst", response.get_data(as_text=True))
         self.assertTrue((data_dir / "open" / "zeta" / "unsealed-change").is_file())
 
     def test_recover_reseals_unsealed_workspace_with_the_container_password(self):
@@ -250,10 +251,10 @@ class ProjectConfigBackupTests(StudioTestBase):
         self.assertEqual(self.new_project("backupme").status_code, 302)
 
     def test_b2_export_downloads_encrypted_artifact(self):
-        self.assertIn("noch nie", self.client.get("/project-backups").get_data(as_text=True))
+        self.assertIn("Noch nie exportiert", self.client.get("/project-backups").get_data(as_text=True))
         response = self.post("/project-backups/export", _csrf=self.csrf())
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn("noch nie", self.client.get("/project-backups").get_data(as_text=True))
+        self.assertNotIn("Noch nie exportiert", self.client.get("/project-backups").get_data(as_text=True))
         payload = response.get_data()
         self.assertTrue(payload.startswith(b"age") or b"-----BEGIN AGE" in payload or len(payload) > 0)
 
@@ -323,7 +324,7 @@ class PasswordChangeTests(StudioTestBase):
         self.assertIn("Projekt-Passwort ändern", self.client.get("/settings").get_data(as_text=True))
         for response, message in (
             (self.change(confirm="other new password"), "Die neuen Passwörter stimmen nicht überein."),
-            (self.change(current="wrong password!!"), "Das bisherige Projekt-Passwort stimmt nicht."),
+            (self.change(current="wrong password!!"), "Das aktuelle Projekt-Passwort ist falsch."),
             (self.change(old_copies=None), "Bestätige, dass ältere Projektdateien das alte Passwort behalten."),
             (self.change(new="short"), "mindestens 12 Zeichen"),
         ):
@@ -340,7 +341,7 @@ class PasswordChangeTests(StudioTestBase):
         response = self.change()
         self.assertEqual(response.headers["Location"], "/settings?done=password-changed")
         page = self.client.get(response.headers["Location"]).get_data(as_text=True)
-        self.assertIn("Exportiere unter „Sicherungen“ eine frische Projektdatei", page)
+        self.assertIn("Exportiere eine neue Projektdatei", page)
         self.assertEqual(read_history(self.store.current.path)[-1]["operation"], "password-change")
         self.store.close()
         self.store.open("pw", "brand new password")
@@ -357,17 +358,17 @@ class DashboardSafetyTests(StudioTestBase):
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
         self.assertIn("/setup", page)
-        self.assertIn("Package-Gesundheit", page)
-        self.assertIn("Nächste Aktion", page)
+        self.assertIn("Noch kein Server eingerichtet", page)
+        self.assertIn("Einrichtung fortsetzen", page)
 
     def test_setup_page_renders_without_source(self):
         page = self.client.get("/setup").get_data(as_text=True)
-        self.assertIn("Lokales Git verwenden", page)
+        self.assertIn("Lokal speichern", page)
         self.assertIn("GitHub", page)
 
     def test_packages_page_shows_source_empty_state_without_source(self):
         page = self.client.get("/packages").get_data(as_text=True)
-        self.assertIn("Keine Package-Quelle eingerichtet", page)
+        self.assertIn("Die Einrichtung ist noch nicht fertig.", page)
         self.assertIn("/setup", page)
 
     def test_package_page_redirects_to_list_without_source(self):
@@ -378,13 +379,12 @@ class DashboardSafetyTests(StudioTestBase):
     def test_settings_page_renders_project_and_target_state(self):
         page = self.client.get("/settings").get_data(as_text=True)
         self.assertIn("dash", page)
-        self.assertIn("Ziel-VPS", page)
+        self.assertIn("Noch kein Server eingerichtet", page)
 
     def test_project_backups_page_lists_project_file_safety_points_exports_and_the_copy_rule(self):
         page = self.client.get("/project-backups").get_data(as_text=True)
-        for section in ("Projektdatei", "Sicherheitspunkte", "App-Exporte", "Was ist geschützt?"):
+        for section in ("Projektdatei", "Sicherungen", "App-Export", "Was ist geschützt?"):
             self.assertIn(section, page)
-        self.assertIn("Enthält nicht", page)
-        self.assertIn("Kopie außerhalb dieser Station", page)
-        self.assertIn("Ohne Projekt-Passwort ist die Kopie wertlos", page)
+        self.assertIn("Kopie an einem anderen Ort", page)
+        self.assertIn("Bewahre das Projekt-Passwort getrennt auf", page)
         self.assertNotIn("B1", page)

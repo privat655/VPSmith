@@ -1,4 +1,4 @@
-"""The parts of the package pages: the page of one package, its edit page and the package source of the project."""
+"""The parts of the package pages: the page of one package and its edit page."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,17 +11,11 @@ from vpsmith.platform.history import read_history
 from vpsmith.platform.manifest import InvalidPackage, ModulePackage, PackageError
 from vpsmith.platform.model import TargetState
 from vpsmith.platform.overview import adopting
-from vpsmith.platform.workspace import Workspace
+from vpsmith.platform.workspace import PackageStatus, Workspace
 
 from .common import secret_rows
+from .overview_page import PackageRow
 from .package_files import checked_package, editable_path
-
-
-def source_values(ws: Workspace) -> dict:
-    """The type and the label of the package source of a project that has a source."""
-    if ws.remote:
-        return {"source_kind": "github", "source_label": "GitHub"}
-    return {"source_kind": "local", "source_label": "Lokales Git"}
 
 
 def shown_package(ws: Workspace, root: Path, package_id: str) -> tuple[ModulePackage | None, InvalidPackage | None]:
@@ -49,37 +43,51 @@ def package_view(ws: Workspace, package: ModulePackage, broken: InvalidPackage |
     status = ws.package_status(package, context, request.args.get("version"))
     dates = tag_dates(GitRepo(ws.repo, ws.token), f"vpsmith/{package_id}/*")
     installed = status.installed
-    playbooks = _playbooks(installed or status.export)
-    # There are up to three apply forms: the release that the page offers, "Konfiguration ändern" and "Zurück".
-    apply, previous = status.install, status.previous
+    playbooks = _playbooks(installed)
+    previous = status.previous
     return {
         "broken": broken,
         "package": package,
         "package_id": package_id,
-        "git": git,
-        **source_values(ws),
+        "remote": ws.remote,
+        "row": PackageRow(package_id, package.display_name, package.kind, status.ref, status),
+        "status": status,
         "ref": status.ref,
-        "changed": status.changed,
         "releases": status.releases,
         "release_rows": _release_rows(status.releases, dates),
-        "validation": status.validation,
-        "step": status.step,
-        "rebuilding": package_id in context.rebuilding,
-        "apply": apply,
-        "apply_secrets": secret_rows(apply[0]) if apply else [],
+        # There are up to three apply forms: the offered release or draft, "Konfiguration ändern" and the way back.
+        "offer": _offer(package, status),
         "adopting": adopting(state, package_id),
         "configure_secrets": secret_rows(installed) if installed and status.ref else [],
         "previous": previous,
         "previous_secrets": secret_rows(previous) if previous else [],
         "installed_package": installed,
         "desired_version": _desired_version(state.target, package_id),
-        "optional_ops": [op for op in ("start", "stop", "restart") if op in playbooks],
+        "optional_ops": [op for op in ("restart", "stop", "start") if op in playbooks],
         "has_logs": "logs" in playbooks,
         "has_backup": "backup" in playbooks,
         "has_export": "export-secrets" in playbooks,
         "export_package": status.export,
-        "target_state": state.target,
+        "snapshots": _package_snapshots(ws, package_id),
+        "file_count": sum(1 for path in package.path.rglob("*") if path.is_file()),
     }
+
+
+def _offer(package: ModulePackage, status: PackageStatus) -> dict | None:
+    """The form for the install that the page offers: of the draft, or of the newest release."""
+    if status.draft_inputs is not None:
+        offered, values, action = package, status.draft_inputs, f"/project/release/{package.id}/plan"
+    elif status.install is not None:
+        offered, values, _kind = status.install
+        action = f"/target/{package.id}/plan/apply"
+    else:
+        return None
+    return {"package": offered, "values": values, "secrets": secret_rows(offered), "action": action}
+
+
+def _package_snapshots(ws: Workspace, package_id: str) -> list:
+    entries = ws.backups(with_target=False).snapshots()
+    return [entry for entry in entries if entry.info and entry.info.package_id == package_id]
 
 
 def _release_rows(releases: tuple, dates: dict) -> list[tuple]:
@@ -90,8 +98,8 @@ def _release_rows(releases: tuple, dates: dict) -> list[tuple]:
     ]
 
 
-def _playbooks(runtime: ModulePackage | None) -> set[str]:
-    return set() if runtime is None else {path.stem for path in (runtime.path / "ansible").glob("*.yml")}
+def _playbooks(installed: ModulePackage | None) -> set[str]:
+    return set() if installed is None else {path.stem for path in (installed.path / "ansible").glob("*.yml")}
 
 
 def _desired_version(target: TargetState | None, package_id: str) -> str | None:

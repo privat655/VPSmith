@@ -112,6 +112,25 @@ def test_n8n_isolates_postgres_and_exposes_only_listed_webhook_paths():
     assert (webhook.type, webhook.default) == ("string", "")
 
 
+def test_servers_under_one_domain_keep_their_logins_apart():
+    # A browser sends the cookie of example.org to vps.example.org too, so each Core needs its own cookie name.
+    core = ROOT / "packages-examples" / CORE_ID
+    cookie = load_playbook(core / "ansible" / "vars.yml")["core_session_cookie"]
+    assert cookie == "authelia_session_{{ base_domain | lower | regex_replace('[^a-z0-9]', '_') }}"
+    authelia = yaml.safe_load((core / "templates" / "authelia-configuration.yml.j2").read_text(encoding="utf-8"))
+    assert authelia["session"]["name"] == "{{ core_session_cookie }}"
+    site = (ROOT / "packages-examples/n8n-podman/templates/site.caddy.j2").read_text(encoding="utf-8")
+    hidden = (
+        'reverse_proxy n8n-podman:5678 {\n            header_up Cookie "(authelia_session[A-Za-z0-9_]*)=[^;]+" "$1=_"'
+    )
+    assert site.count("reverse_proxy") == site.count(hidden) == 2
+
+
+def test_long_oauth_callbacks_fit_into_the_authelia_buffers():
+    template = ROOT / "packages-examples" / CORE_ID / "templates" / "authelia-configuration.yml.j2"
+    assert yaml.safe_load(template.read_text(encoding="utf-8"))["server"]["buffers"] == {"read": 16384, "write": 16384}
+
+
 def test_n8n_name_does_not_leak_into_shared_platform_or_automation():
     common = []
     for root in (ROOT / "src" / "vpsmith", ROOT / "automation"):

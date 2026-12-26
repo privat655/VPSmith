@@ -4,7 +4,7 @@
 
 ## Ein Package erstellen
 
-Ein VPS hat einen Core und kann mehrere Apps ausführen. Unter **Packages** kannst du ein Beispiel übernehmen oder ein Gerüst anlegen. Studio legt die Dateien unter `packages/<id>/` im Git-Repository des Projekts ab. Die Beispiele im Quellcode bleiben unverändert.
+Ein VPS hat einen Core und kann mehrere Apps ausführen. Unter **Packages** kannst du ein Beispiel übernehmen oder ein eigenes Package anlegen. Studio legt die Dateien unter `packages/<id>/` im Git-Repository des Projekts ab. Die Beispiele im Quellcode bleiben unverändert.
 
 | Datei | Aufgabe |
 | --- | --- |
@@ -18,7 +18,19 @@ Ein VPS hat einen Core und kann mehrere Apps ausführen. Unter **Packages** kann
 
 Das [Core-Beispiel](../packages-examples/core-ubuntu26-podman/README.md) beschreibt den Laufzeitbenutzer, die Podman-Netzwerke und die Einbindung in Caddy. Das [n8n-Manifest](../packages-examples/n8n-podman/module.yaml) zeigt, wie eine App den Core auswählt, Secrets erzeugen lässt und persistenten Speicher deklariert. Die [n8n-Prüfung](../packages-examples/n8n-podman/ansible/validate.yml) testet unter anderem die Erreichbarkeit von PostgreSQL, den Health-Endpunkt und den Zugriffsschutz.
 
-**Prüfe fremde Packages vor der Freigabe.** Ihre Playbooks laufen mit administrativen Rechten und ohne Sandbox. Symbolische Links müssen relativ sein und im Package bleiben. Studio lehnt Änderungen durch Git-Hooks während der Freigabe ab, die über die angekündigte Versionsänderung hinausgehen. Beim Auschecken einer Freigabe dürfen Git-Exportattribute weder Dateien auslassen noch Inhalte oder Ausführungsrechte ändern.
+Einem Textfeld unter `inputs` und einem Secret mit `source: user` kannst du in `module.yaml` ein `pattern` geben. Der ganze eingegebene Wert muss zu diesem regulären Ausdruck (Python) passen, sonst weist Studio das Formular zurück, bevor sich auf dem Server etwas ändert. Beim Core gilt das schon vor der Cloud-init. Beschreibe die erlaubten Werte in `help` und prüfe sie trotzdem auch in `apply.yml`.
+
+```yaml
+  - id: base_domain
+    type: string
+    required: true
+    pattern: '(?:[a-z0-9-]+\.)+[a-z]{2,63}'
+    help: DNS domain in lowercase letters, for example example.org.
+```
+
+Die Werte der Secrets gehören dem Package, das sie deklariert. Zwei Packages dürfen dieselbe ID verwenden, etwa `postgres_password`, und bekommen trotzdem eigene Werte. Soll eine App das Secret einer anderen kennen, deklariere es mit `source: user` und trage denselben Wert ein.
+
+**Prüfe fremde Packages, bevor du eine Version anlegst.** Ihre Playbooks laufen mit administrativen Rechten und ohne Sandbox. Symbolische Links müssen relativ sein und im Package bleiben. Studio lehnt Änderungen durch Git-Hooks beim Anlegen einer Version ab, die über die angekündigte Versionsänderung hinausgehen. Beim Auschecken einer Version dürfen Git-Exportattribute weder Dateien auslassen noch Inhalte oder Ausführungsrechte ändern.
 
 ## Studio aus dem Quellcode starten
 
@@ -35,13 +47,17 @@ make run
 
 `make run` startet Flask ohne Reloader auf `127.0.0.1:8080` und speichert Projektdaten in `.vpsmith/` im Klon. Öffne den ausgegebenen Zugangslink. Verwende pro Datenverzeichnis nur einen Studio-Prozess. Zum Testen des Installers mit einem ungetaggten Checkout gibt es `bash deploy/vpsmith install --dev`.
 
+## Texte der Oberfläche
+
+Die Templates und Views unter `src/vpsmith/studio/` enthalten die deutschen Texte in `_("…")`. Die englischen stehen in `src/vpsmith/studio/en.json`. Die Meldungen aus `src/vpsmith/platform/` und die Fehler der Views sind im Code, in den Protokollen und im Verlauf Englisch. Ihre deutschen Texte stehen in `src/vpsmith/studio/de.json`, mit `{0}` und `{1}` für die Werte. Ein Test meldet in beiden Dateien fehlende und überflüssige Einträge. Immer Englisch bleiben die Ausgaben der Playbooks und die Fehler in einer `module.yaml`.
+
 ## Tests
 
 | Befehl | Umfang |
 | --- | --- |
 | `make verify` | Architekturregeln, Kompilierung, Ruff sowie Unit-, Vertrags-, HTTP- und Architekturtests |
 | `make integration` | Zusammenspiel mit Systemwerkzeugen, SSH, Installation und [älteren Dateiformaten](../tests/fixtures/compat/README.md) |
-| `make e2e` | [Abnahmetests](../tests/acceptance/test_release.py) für Projektdateien, Freigaben, Updates, Wiederherstellung und Serverwechsel |
+| `make e2e` | [Abnahmetests](../tests/acceptance/test_release.py) für Projektdateien, Versionen, Updates, Wiederherstellung und Serverwechsel |
 | `make release-verify` | Führt `verify`, `integration` und `e2e` nacheinander aus. |
 
 Für die Integrationstests brauchst du zusätzlich `sshd` und `prlimit`. Der Archivtest erfordert ein normales Benutzerkonto mit passwortlosem `sudo`. Er überträgt ein synthetisches Archiv von 544 MiB und begrenzt beide Python-Prozesse auf jeweils 512 MiB. Der Installationstest kann Abhängigkeiten herunterladen.

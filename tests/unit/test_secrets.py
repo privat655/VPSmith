@@ -11,7 +11,7 @@ import yaml
 from vpsmith.platform.secrets import (
     SecretsError,
     ensure_local_age_identity,
-    ensure_secret_values,
+    generate_missing_secrets,
     load_optional_secrets,
     load_secrets,
     redact_output,
@@ -39,21 +39,21 @@ class SecretsTests(unittest.TestCase):
             for requested in ((), ("generated_key",)):
                 self.assertEqual(
                     load_optional_secrets(
-                        Path(tmp), requested, execute=lambda argv: self.fail("no age process needed")
+                        Path(tmp), "app", requested, execute=lambda argv: self.fail("no age process needed")
                     ),
                     {},
                 )
 
-    def test_optional_secret_read_returns_only_saved_requested_ids(self):
+    def test_optional_secret_read_returns_only_saved_requested_ids_of_the_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             (data_dir / "secrets.age").write_bytes(b"synthetic ciphertext")
 
             def execute(argv):
                 self.assertEqual(argv[:2], ["age", "--decrypt"])
-                return subprocess.CompletedProcess(argv, 0, '{"a":"1","b":"2"}', "")
+                return subprocess.CompletedProcess(argv, 0, '{"app/a":"1","app/b":"2","other/a":"3","c":"4"}', "")
 
-            self.assertEqual(load_optional_secrets(data_dir, ("a", "b", "c"), execute=execute), {"a": "1", "b": "2"})
+            self.assertEqual(load_optional_secrets(data_dir, "app", "abc", execute=execute), {"a": "1", "b": "2"})
 
     def test_local_identity_is_generated_atomically_validated_and_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,11 +167,11 @@ class SecretsTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     argv,
                     0,
-                    stdout='{"token":"synthetic-secret","unused":"other"}',
+                    stdout='{"app/token":"synthetic-secret","other/token":"other"}',
                     stderr="",
                 )
 
-            values = load_secrets(data_dir, ("token",), execute=execute)
+            values = load_secrets(data_dir, "app", ("token",), execute=execute)
             self.assertEqual(values, {"token": "synthetic-secret"})
             self.assertEqual(
                 calls,
@@ -203,18 +203,11 @@ class SecretsTests(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
                 self.fail(f"unexpected command: {argv}")
 
-            result = ensure_secret_values(
-                data_dir,
-                {"user_secret": "synthetic-user-value"},
-                ("generated_secret",),
-                execute=execute,
-            )
+            result = generate_missing_secrets(data_dir, "app", ("generated_secret",), execute=execute)
 
             self.assertIsNone(result)
-            self.assertEqual(captured["user_secret"], "synthetic-user-value")
-            self.assertIsInstance(captured["generated_secret"], str)
-            self.assertGreaterEqual(len(captured["generated_secret"]), 32)
-            self.assertNotEqual(captured["generated_secret"], "synthetic-user-value")
+            self.assertIsInstance(captured["app/generated_secret"], str)
+            self.assertGreaterEqual(len(captured["app/generated_secret"]), 32)
             self.assertEqual((data_dir / "secrets.age").stat().st_mode & 0o777, 0o600)
 
     def test_redaction_detects_and_removes_secret_output(self):

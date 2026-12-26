@@ -11,14 +11,16 @@ inputs:
   - id: base_domain
     type: string
     required: true
+    pattern: '(?=.{4,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}'
     label: Base domain
-    help: DNS domain used for the Authelia portal and protected applications.
+    help: DNS domain used for the Authelia portal and protected applications, for example example.org.
   - id: swap
     type: string
     required: false
     default: auto
+    pattern: 'none|auto|preserve|[1-9]|[1-5][0-9]|6[0-4]'
     label: Swap
-    help: "Use none, auto, preserve, or a positive integer GiB size."
+    help: "Use none, auto, preserve, or a size in GiB from 1 to 64."
   - id: tls_mode
     type: choice
     required: false
@@ -30,18 +32,21 @@ inputs:
     type: string
     required: false
     default: admin
+    pattern: '[a-z_][a-z0-9_-]{0,31}'
     label: Authelia admin user
-    help: Initial Authelia administrator username.
+    help: Initial Authelia administrator username, in lowercase letters, digits, hyphens and underscores.
   - id: authelia_admin_email
     type: string
     required: true
+    pattern: '[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+'
     label: Authelia admin email
     help: Email address for the initial Authelia administrator.
 secrets:
   - id: authelia_admin_password
     source: user
+    pattern: '.{12,}'
     label: Authelia admin password
-    help: Password for the initial Authelia administrator. It is hashed on the target.
+    help: Password for the initial Authelia administrator, at least 12 characters. It is hashed on the target.
   - id: authelia_session_secret
     source: generated
     label: Authelia session secret

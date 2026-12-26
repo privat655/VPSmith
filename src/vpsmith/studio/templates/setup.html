@@ -1,147 +1,120 @@
 {% extends "base.html" %}
-{% from "_macros.html" import input_fields, form_errors, text_field, check with context %}
-{% block title %}Einrichtung{% endblock %}
+{% from "_macros.html" import check, failed, form_errors, input_fields, package_form, post, text_field with context %}
+{% set active_area = "setup" %}
+{% block title %}{{ _("Einrichtung") }}{% endblock %}
 {% macro connection_fields(form_name, target=None) %}
-  <div class="form-grid">
-    {{ text_field(form_name, 'Host / IP', 'host', target.host if target else '', attrs='required') }}
-    {{ text_field(form_name, 'SSH-Port', 'ssh_port', target.port if target else 22, type='number', attrs='min="1" max="65535" required') }}
-    {{ text_field(form_name, 'SSH-Benutzer', 'ssh_user', target.user if target else 'vpsmith', attrs='required') }}
-    {{ caller() if caller }}
-  </div>
+  {{ text_field(form_name, _("Adresse des Servers"), 'host', target.host if target else '', hint=_("Hostname oder IP"), attrs='required') }}
+  {{ text_field(form_name, _("SSH-Port"), 'ssh_port', target.port if target else 22, type='number', attrs='min="1" max="65535" required') }}
+  {{ text_field(form_name, _("SSH-Benutzer"), 'ssh_user', target.user if target else 'vpsmith', attrs='required') }}
+{% endmacro %}
+{% macro adopt_server() %}
+  <details {{ failed('adopt') }}>
+    <summary>{{ _("Vorhandenen VPSmith-Server verbinden") }}</summary>
+    <p class="aside">{{ _("Nur für einen Server, den VPSmith schon eingerichtet hat.") }}</p>
+    <form method="post" action="/setup/adopt-target">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      {{ form_errors('adopt') }}
+      {{ connection_fields('adopt') }}
+      <div class="actions"><button>{{ _("Server verbinden") }}</button></div></form>
+  </details>
 {% endmacro %}
 {% block content %}
-  <h1>Einrichtung</h1>
   {% set target = state.target %}
+  {% if steps %}
+    {% set labels = {'source': _("Quelle"), 'core': 'Core', 'server': _("Server"), 'connect': _("Verbinden"), 'install': _("Installieren")} %}
+    <ol class="setup-steps">{% for name, status in steps %}<li class="{{ status }}" {% if status == 'active' %}aria-current="step"{% endif %}>{{ labels[name] }}</li>{% endfor %}</ol>
+  {% endif %}
   {% if not connected %}
-    <section>
-      <h2>Schritt 1: Package-Quelle wählen</h2>
-      <p>Das Projekt-Repo enthält Packages und Skripte, nie Secret-Werte. <strong>Die Wahl ist endgültig.</strong></p>
-      <div class="home-grid">
-        <article>
-          <h3>Lokales Git</h3>
-          <p>Studio legt ein normales Git-Repository im verschlüsselten Projekt an. Es gibt kein <code>origin</code>. Historie und Freigaben liegen nur im Projekt und in exportierten Projektdateien.</p>
-          <form method="post" action="/project/local">
-            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Lokales Git verwenden</button></form>
-        </article>
-        <article>
-          <h3>Bestehendes privates GitHub-Repo</h3>
-          <p>Studio klont ein vorhandenes privates Repository. Speichern committet und pusht direkt nach GitHub.</p>
-          <form method="post" action="/project/github">
-            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-            {{ form_errors('github') }}
-            {{ text_field('github', 'GitHub-Benutzer', 'username', attrs='required') }}
-            {{ text_field('github', 'Repository', 'repository', attrs='required') }}
-            {{ text_field('github', 'Fine-grained PAT (Contents: read/write)', 'pat', type='password', attrs='required autocomplete="new-password"') }}
-            <button>Bestehendes GitHub-Repo verbinden</button></form>
-        </article>
-      </div>
-    </section>
+    <h1>{{ _("Wo sollen deine Package-Dateien liegen?") }}</h1>
+    <p class="aside">{{ _("Das lässt sich später nicht mehr ändern. Secrets liegen nie dort.") }}</p>
+    <div class="line"><span><strong>{{ _("Nur in diesem Projekt") }}</strong><small>{{ _("Lokales Git, gesichert mit der Projektdatei") }}</small></span>{{ post('/project/local', _("Lokal speichern"), kind='main') }}</div>
+    <details {{ failed('github') }}>
+      <summary><b>{{ _("In einem privaten GitHub-Repository") }}</b></summary>
+      <form method="post" action="/project/github">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('github') }}
+        {{ text_field('github', _("GitHub-Benutzer"), 'username', attrs='required') }}
+        {{ text_field('github', _("Repository"), 'repository', hint=_("Muss schon existieren und privat sein"), attrs='required') }}
+        {{ text_field('github', _("Token"), 'pat', type='password', hint='Fine-grained PAT, Contents: read/write', attrs='required autocomplete="new-password"') }}
+        <div class="actions"><button>{{ _("GitHub verbinden") }}</button></div></form>
+    </details>
   {% elif target is none %}
-    <section>
-      <h2>Schritt 2: Neuer VPS mit Cloud-init</h2>
-      {% for package, release, unreadable in cores %}
-        {% if release %}
-          {% set form_name = 'cloud-init-' ~ package.id ~ '-' ~ release.version %}
-          <article>
-            <h3>{{ release.display_name }} {{ release.version }}</h3>
-            <p>Die Cloud-init entsteht aus der neuesten Freigabe dieses Core.</p>
-            <form method="post" action="/setup/cloud-init">
-              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-              <input type="hidden" name="core_id" value="{{ package.id }}">
-              <input type="hidden" name="version" value="{{ release.version }}">
-              {{ form_errors(form_name) }}
-              {% call connection_fields(form_name) %}{{ input_fields(release.inputs, {}, form_name) }}{% endcall %}
-              <button class="primary">Cloud-init erzeugen und Ziel speichern</button></form>
-          </article>
-        {% elif unreadable %}
-          <div class="empty">
-            <h3>Core-Freigabe nicht lesbar</h3>
-            <p>Die neueste Freigabe von {{ package.display_name }} lässt sich lokal nicht laden. Prüfe sie auf der Package-Seite.</p><a class="button primary" href="/packages/{{ package.id }}">Core öffnen</a></div>
-        {% else %}
-          <div class="empty">
-            <h3>Core-Freigabe fehlt</h3>
-            <p>{{ package.display_name }} ist übernommen, aber noch nicht freigegeben. Cloud-init entsteht nur aus einer unveränderlichen Freigabe.</p><a class="button primary" href="/packages/{{ package.id }}">Core-Version freigeben</a></div>
-        {% endif %}
-      {% else %}
-        <div class="empty">
-          <h3>Core-Package fehlt</h3>
-          <p>Der Core definiert Cloud-init und die Eingaben für deinen neuen VPS. Übernimm zuerst ein Core-Beispiel.</p>{% if core_example %}<a class="button primary" href="/packages/adopt/{{ core_example.id }}">Core aus Beispielen übernehmen</a>{% else %}<a class="button primary" href="/packages">Core-Package anlegen</a>{% endif %}</div>
-      {% endfor %}
-    </section>
-    <section>
-      <details {% if form_error and form_error.form == 'adopt' %}open{% endif %}>
-        <summary>Alternativ: Bestehenden VPS übernehmen (ohne Cloud-init)</summary>
-        <p>Nur für einen VPS, den VPSmith schon mit seiner Cloud-init eingerichtet hat: Verbindung speichern, Public Key hinterlegen, Bootstrap prüfen. Studio erzeugt dafür <strong>keine Cloud-init</strong>; für einen neuen Server nutze oben „Neuer VPS mit Cloud-init“. Danach holst du Secrets vom Bestand, bevor etwas angewendet wird.</p>
-        <form method="post" action="/setup/adopt-target">
+    {% set ready = cores|selectattr(1)|list %}
+    {% if ready %}
+      <h1>{{ _("Welchen Server willst du anlegen?") }}</h1>
+      {% for package, release, unreadable in ready %}
+        {% set form_name = 'cloud-init-' ~ package.id ~ '-' ~ release.version %}
+        {% if ready|length > 1 %}<h2>{{ release.display_name }} {{ release.version }}</h2>{% endif %}
+        <form method="post" action="/setup/cloud-init">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          {{ form_errors('adopt') }}
-          {{ connection_fields('adopt') }}
-          <button>Bestehenden VPS verbinden</button></form>
-      </details>
-    </section>
+          <input type="hidden" name="core_id" value="{{ package.id }}">
+          <input type="hidden" name="version" value="{{ release.version }}">
+          {{ form_errors(form_name) }}
+          {{ connection_fields(form_name) }}
+          {{ input_fields(release.inputs, {}, form_name) }}
+          <div class="actions"><button class="{{ 'main' if loop.first }}">{{ _("Weiter") }}</button></div></form>
+      {% endfor %}
+    {% elif cores %}
+      <h1>{{ _("Die Version des Cores ist nicht lesbar") if cores|selectattr(2)|list else _("Dem Core fehlt noch eine Version") }}</h1>
+      {% for package, release, unreadable in cores %}
+        <div class="line"><strong>{{ package.display_name }}</strong>{% if unreadable %}<a class="button" href="/packages/{{ package.id }}">{{ _("Ansehen") }}</a>{% else %}{{ post('/project/release/' ~ package.id ~ '/plan', _("Version anlegen"), kind='main') }}{% endif %}</div>
+      {% endfor %}
+    {% else %}
+      <h1>{{ _("Womit soll dein Server laufen?") }}</h1>
+      <p class="aside">{{ _("Der Core richtet das Grundsystem ein. Darauf laufen später deine Apps.") }}</p>
+      {% if core_example %}
+        <div class="line"><span><strong>{{ core_example.display_name }}</strong><small>{{ _("Mit Podman, Caddy und Authelia") if core_example.id == 'core-ubuntu26-podman' else core_example.id }}</small></span>
+          <div class="actions"><a class="button" href="/packages/adopt/{{ core_example.id }}">{{ _("Dateien ansehen") }}</a>{{ post('/setup/core', _("Übernehmen"), {'package_id': core_example.id}, 'main') }}</div></div>
+      {% endif %}
+      <div class="line"><span><strong>{{ _("Eigener Core") }}</strong></span><a class="button" href="/packages">{{ _("Anlegen") }}</a></div>
+    {% endif %}
+    {{ adopt_server() }}
   {% elif not target.bootstrap_complete %}
     {% set discardable = not target.core and not target.apps %}
-    {% if cloud_init and (target.port|string) not in cloud_init %}
-      <section class="notice danger"><strong>Die Cloud-init nennt SSH-Port {{ target.port }} nicht.</strong> Prüfe ihre Firewall-Regel und die Firewall beim Provider, sonst ist das Ziel nicht erreichbar.</section>
-    {% endif %}
-    <section>
-      <h2>Schritt 3: {{ 'Beim Provider einsetzen' if cloud_init else 'Public Key hinterlegen' }}</h2>
-      <p>Ziel <strong>{{ target.host }}</strong> · Port {{ target.port }} · Benutzer {{ target.user }}</p>
-      {% if discardable and not cloud_init %}<p class="notice">Auf diesem Weg erzeugt Studio keine Cloud-init. Für einen neuen Server nutze unten „Zurück zur Core-Wahl“.</p>{% endif %}
-      {% if target.core %}<p class="notice"><strong>Neuaufbau.</strong> Nach dem Bootstrap führt die Übersicht durch die Schritte: Core anwenden, seinen Sicherheitspunkt zurückspielen, DNS umstellen, Apps anwenden, ihre Daten zurückspielen.</p>{% endif %}
-      <ol class="checklist">
-        {% if cloud_init %}
-          {% if platform %}<li>{{ check(None, 'Image mit ' ~ platform.os ~ ' ' ~ platform.release ~ ' und Cloud-init wählen.') }}</li>{% endif %}
-          <li>{{ check(None, 'Cloud-init-Inhalt beim Erstellen des Servers einsetzen. Er enthält den Public Key.') }}</li>
-          <li>{{ check(None, 'Firewall beim Provider: Port ' ~ target.port ~ ' (SSH) erlauben.') }}</li>
-          <li>{{ check(None, 'Server erstellen und warten, bis Cloud-init durchgelaufen ist.') }}</li>
-        {% else %}
-          <li>{{ check(None, 'Public Key auf dem Ziel in ~' ~ target.user ~ '/.ssh/authorized_keys eintragen (z. B. über die Provider-Konsole).') }}</li>
-        {% endif %}
-      </ol>
-      <p><small>Die Liste ist eine Hilfe. Der Bootstrap-Check prüft das Ergebnis selbst.</small></p>
-      <form class="inline" method="post" action="/target/bootstrap">
-        <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">Verbinden &amp; prüfen</button></form>
-    </section>
+    <h1>{{ _("Server beim Anbieter anlegen") if cloud_init else _("Public Key hinterlegen") }}</h1>
+    {% if target.core %}<p class="aside">{{ _("Danach führt dich die Übersicht durch den Neuaufbau.") }}</p>{% endif %}
+    {% if problem %}<p class="band bad"><span>{{ problem.cause|translated }}</span>{% if problem.log %}<a href="/logs/{{ problem.log }}">{{ _("Protokoll") }}</a>{% endif %}</p>{% endif %}
     {% if cloud_init %}
-      <section>
-        <div class="page-head"><h2>Cloud-init-Inhalt</h2><div class="inline"><button type="button" class="secondary small" data-copy="cloud-init-src">Kopieren</button><a class="button secondary small" href="/setup/downloads?type=cloud-init">Herunterladen</a></div></div>
-        <pre id="cloud-init-src">{{ cloud_init }}</pre>
-      </section>
+      {% if (target.port|string) not in cloud_init %}<p class="band hot">{{ _("Die Cloud-init nennt den SSH-Port {port} nicht. Prüfe ihre Firewall-Regel.", port=target.port) }}</p>{% endif %}
+      <div class="line"><span><strong>{{ _("Cloud-init einfügen") }}</strong><small>{% if platform %}{{ _("{system} wählen und den Inhalt beim Erstellen einsetzen", system=platform.os|capitalize ~ ' ' ~ platform.release) }}{% else %}{{ _("Den Inhalt beim Erstellen einsetzen") }}{% endif %}</small></span>
+        <div class="actions"><button type="button" data-copy="cloud-init-src">{{ _("Kopieren") }}</button><a class="text" href="/setup/downloads?type=cloud-init">{{ _("Herunterladen") }}</a></div></div>
+      <details class="file"><summary>{{ _("Cloud-init ansehen") }}</summary><pre id="cloud-init-src">{{ cloud_init }}</pre></details>
+      <div class="line"><span><strong>{{ _("Firewall öffnen") }}</strong><small>{{ _("Port {port} für SSH, 80 und 443 für die Apps", port=target.port) }}</small></span></div>
+      <div class="line"><span><strong>{{ _("DNS setzen") }}</strong><small>{{ _("A-Records für deine Domains auf {host}", host=target.host) if host_is_address else _("A-Records für {host} und deine Domains auf die IP des Servers", host=target.host) }}</small></span></div>
+    {% else %}
+      <div class="line"><span><strong>{{ _("Public Key eintragen") }}</strong><small>{{ _("Auf dem Server in {file}", file='~' ~ target.user ~ '/.ssh/authorized_keys') }}</small></span>
+        <div class="actions"><button type="button" data-copy="public-key-src">{{ _("Kopieren") }}</button><a class="text" href="/setup/downloads?type=public-key">{{ _("Herunterladen") }}</a></div></div>
     {% endif %}
-    <section>
-      <div class="page-head"><h2>Public Key</h2><div class="inline"><button type="button" class="secondary small" data-copy="public-key-src">Kopieren</button><a class="button secondary small" href="/setup/downloads?type=public-key">Herunterladen</a></div></div>
-      <pre id="public-key-src">{{ public_key }}</pre>
-    </section>
-    <section>
-      <details {% if form_error and form_error.form == 'connection' %}open{% endif %}>
-        <summary>Verbindung korrigieren</summary>
-        <p>Bis zum ersten erfolgreichen Bootstrap kannst du Host, Port und Benutzer ändern. Cloud-init bleibt gültig.</p>
-        <form method="post" action="/setup/connection">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          {{ form_errors('connection') }}
-          {{ connection_fields('connection', target) }}
-          <button>Verbindung speichern</button></form>
-      </details>
-    </section>
+    <details class="file" {% if not cloud_init %}open{% endif %}><summary>{{ _("Public Key ansehen") }}</summary><pre id="public-key-src">{{ public_key }}</pre></details>
+    <div class="actions">{{ post('/target/bootstrap', _("Verbindung prüfen"), kind='main') }}</div>
+    <details {{ failed('connection') }}>
+      <summary>{{ _("Angaben zum Server ändern") }}</summary>
+      <form method="post" action="/setup/connection">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('connection') }}
+        {{ connection_fields('connection', target) }}
+        <div class="actions"><button>{{ _("Speichern") }}</button></div></form>
+    </details>
     {% if discardable %}
-      <section>
-        <details {% if form_error and form_error.form == 'discard' %}open{% endif %}>
-          <summary>Zurück zur Core-Wahl</summary>
-          <p>Verwirft die Verbindung{{ ', die Core-Wahl mit ihren Eingaben und die Cloud-init' if cloud_init }}; danach wählst du in Schritt 2 neu. Packages, Freigaben und SSH-Schlüssel bleiben, auf dem Server ändert sich nichts.{% if cloud_init %} Einen Server, den du schon mit dieser Cloud-init erstellt hast, erstellst du danach mit der neuen neu.{% endif %}</p>
-          <form method="post" action="/setup/discard-target">
-            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-            {{ form_errors('discard') }}
-            {{ check('confirm', 'Verbindung' ~ (' und Cloud-init' if cloud_init else '') ~ ' verwerfen', consequence=True, required=True, form_name='discard') }}
-            <button>Zurück zur Core-Wahl</button></form>
-        </details>
-      </section>
+      <details {{ failed('discard') }}>
+        <summary>{{ _("Zurück zur Core-Auswahl") }}</summary>
+        <form method="post" action="/setup/discard-target">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {{ form_errors('discard') }}
+          {{ check('confirm', _("Angaben und Cloud-init verwerfen. Einen Server mit dieser Cloud-init legst du danach neu an.") if cloud_init else _("Angaben zum Server verwerfen."), required=True, form_name='discard') }}
+          <div class="actions"><button>{{ _("Verwerfen") }}</button></div></form>
+      </details>
+    {% endif %}
+  {% elif target.core is none %}
+    <h1>{{ _("Core installieren") }}</h1>
+    <p class="aside">{{ _("Der Server ist verbunden.") }}</p>
+    {% if core_release %}
+      {{ package_form('/target/' ~ core_release.id ~ '/plan/apply', core_release, target.desired_core.input_values, core_secrets, 'apply', _("Installation ansehen")) }}
+    {% else %}
+      <div class="actions"><a class="button main" href="{{ '/packages/' ~ target.desired_core.id if target.desired_core else '/packages' }}">{{ _("Weiter") }}</a></div>
     {% endif %}
   {% else %}
-    <section class="empty">
-      <h2>Ziel verbunden</h2>
-      <p>Bootstrap ist geprüft. {% if target.core %}Der Core ist installiert.{% else %}Als Nächstes wendest du den Core an.{% endif %}</p>
-      <p class="inline" style="justify-content:center"><a class="button primary" href="/target">Zur Übersicht</a>{% if cloud_init %} <a class="button secondary" href="/setup/downloads?type=cloud-init">Cloud-init herunterladen</a>{% endif %}{% if public_key %} <a class="button secondary" href="/setup/downloads?type=public-key">Public Key herunterladen</a>{% endif %}</p>
-    </section>
+    <h1>{{ _("Die Einrichtung ist fertig") }}</h1>
+    <div class="actions"><a class="button main" href="/target">{{ _("Zur Übersicht") }}</a>{% if cloud_init %}<a class="text" href="/setup/downloads?type=cloud-init">{{ _("Cloud-init herunterladen") }}</a>{% endif %}{% if public_key %}<a class="text" href="/setup/downloads?type=public-key">{{ _("Public Key herunterladen") }}</a>{% endif %}</div>
   {% endif %}
 {% endblock %}

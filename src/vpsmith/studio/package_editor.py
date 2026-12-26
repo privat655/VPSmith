@@ -22,6 +22,7 @@ from vpsmith.platform.gitsync import (
 from vpsmith.platform.tools import run
 
 from .common import persist_project, workspace
+from .i18n import translated
 from .package_files import editable_path, package_root
 
 ANSIBLE_NAME = re.compile(r"^[A-Za-z0-9_.]+$")
@@ -95,7 +96,7 @@ def save_editor(package_id: str, relative: str):
         persist_project()
         behind = isinstance(exc, GitBehindError)
         if as_json:
-            return jsonify({"error": str(exc), "behind": behind, "saved": True}), 400
+            return jsonify({"error": translated(str(exc)), "behind": behind, "saved": True}), 400
         return redirect(f"{page}&git={'behind' if behind else 'failed'}")
     persist_project()
     if as_json:

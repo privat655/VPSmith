@@ -89,7 +89,7 @@ class ProjectSessionTests(StudioTestBase):
                 with self.subTest(route=route):
                     response = self.post(route, _csrf=old_token, **values)
                     self.assertEqual(response.status_code, 400)
-                    self.assertIn("Lade die Seite neu", response.text)
+                    self.assertIn("Lade die Seite neu", response.json["error"] if response.is_json else response.text)
                     if values.get("format") == "json":
                         self.assertFalse(response.json.get("saved"))
             target.assert_not_called()
@@ -116,7 +116,7 @@ class ProjectSessionTests(StudioTestBase):
     def test_opening_a_project_of_an_older_format_upgrades_it_and_says_so(self):
         token = self.csrf()
         state = self.store.current.path / "state.json"
-        state.write_text(state.read_text().replace('"schema":2', '"schema":1'))  # as an older version sealed it
+        state.write_text(state.read_text().replace('"schema":3', '"schema":1'))  # as an older version sealed it
         self.assertEqual(self.post("/projects/close", _csrf=token).status_code, 302)
 
         def step(workspace):
@@ -128,7 +128,7 @@ class ProjectSessionTests(StudioTestBase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response.headers["Location"].endswith("?done=migrated"))
         page = self.client.get(response.headers["Location"]).get_data(as_text=True)
-        self.assertIn("auf das Datenformat dieser VPSmith-Version aktualisiert", page)
+        self.assertIn("Das Projekt nutzt jetzt ein neueres Datenformat.", page)
         self.assertNotIn("done=migrated", self.post("/projects/close", _csrf=self.csrf()).headers["Location"])
 
     def test_editor_render_keeps_its_original_session_token_during_a_switch(self):

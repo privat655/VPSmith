@@ -28,3 +28,7 @@ authelia_image: docker.io/authelia/authelia@sha256:1b363e9279e742397966333f364e0
 core_swap: "{{ swap | default('auto') | string }}"
 core_tls_mode: "{{ tls_mode | default('public') }}"
 core_admin_user: "{{ authelia_admin_user | default('admin') }}"
+# The login cookie has the base domain in its name. A browser sends the cookie of example.org to every name below
+# it too. With one name for all, the Authelia of vps.example.org would read the session of the Authelia of
+# example.org first, and its own login would never take effect.
+core_session_cookie: "authelia_session_{{ base_domain | lower | regex_replace('[^a-z0-9]', '_') }}"

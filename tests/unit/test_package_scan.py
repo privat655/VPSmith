@@ -32,7 +32,7 @@ class ScanPackagesTests(unittest.TestCase):
             valid, invalid = scan_packages(root / "packages")
             self.assertEqual([package.id for package in valid], ["good-app"])
             self.assertEqual([item.package_id for item in invalid], ["bad-app"])
-            self.assertIn("module.yaml stammt von einer neueren VPSmith-Version", invalid[0].error)
+            self.assertIn("module.yaml comes from a newer VPSmith version", invalid[0].error)
 
     def test_missing_root_is_empty(self):
         self.assertEqual(scan_packages(Path(tempfile.gettempdir()) / "does-not-exist-vpsmith"), ((), ()))

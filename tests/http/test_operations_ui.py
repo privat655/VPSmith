@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 from support import Absent, StudioTestBase
 
+from vpsmith.platform.operations import Shown
+
 
 def write_history(project: Path, entries):
     directory = project / "history"
@@ -58,11 +60,10 @@ class OperationResultTests(StudioTestBase):
         page = self.result_page(outcome(operation="validate", exit_code=0, snapshot=True))
         self.assert_contains(
             page,
-            "Erfolgreich",
+            "demo-app besteht die Prüfung",
             f"/logs/{'b' * 32}",
             'href="/packages/demo-app"',
-            "Sicherungen",
-            Absent("Erneut ausführen"),
+            Absent("Erneut versuchen"),
         )
 
     def test_partial_apply_states_the_applied_version_and_offers_validation(self):
@@ -73,15 +74,14 @@ class OperationResultTests(StudioTestBase):
         )
         self.assert_contains(
             page,
-            "Teilweise: angewendet, Prüfung fehlgeschlagen",
-            "demo-app 1.0.1 wurde angewendet, die Prüfung schlug fehl.",
+            "demo-app 1.0.1 ist installiert, besteht aber die Prüfung nicht",
+            "fatal: x",
             'action="/target/demo-app/validate"',
-            "Prüfung wiederholen",
-            "Ursache: fatal: x",
+            "Erneut prüfen",
         )
 
     def test_a_kept_safety_point_of_a_package_that_does_not_run_again_is_partial(self):
-        error = "demo-app 1.0.0 bestand die Prüfung nach dem Sicherheitspunkt nicht; der Sicherheitspunkt bleibt."
+        error = "demo-app 1.0.0 did not pass its check after the backup; the backup stays."
         page = self.result_page(
             outcome(status="failed", operation="snapshot", partial=True, snapshot=True, error=error),
             status="failed",
@@ -89,18 +89,21 @@ class OperationResultTests(StudioTestBase):
         )
         self.assert_contains(
             page,
-            "Teilweise: gesichert, Neustart oder Prüfung fehlgeschlagen",
-            Absent("angewendet, Prüfung fehlgeschlagen"),
-            "Der Sicherheitspunkt von demo-app ist erstellt",
+            "demo-app ist gesichert, läuft danach aber nicht richtig",
+            "hat die Prüfung nach der Sicherung nicht bestanden. Die Sicherung bleibt.",
             'action="/target/demo-app/validate"',
-            'href="/project-backups"',
         )
         page = self.result_page(
             outcome(status="failed", operation="snapshot-all", package_id=None, partial=True, snapshot=True),
             status="failed",
             title="Alle sichern",
         )
-        self.assert_contains(page, "Die Sicherheitspunkte sind erstellt", 'action="/target/validate-all"')
+        self.assert_contains(page, "Alles ist gesichert, aber nicht jedes Package", 'action="/target/validate-all"')
+
+    def test_the_message_of_a_playbook_stays_as_the_package_writes_it(self):
+        error = 'fatal: [managed]: FAILED! => {"changed": false, "msg": "caddy is not installed"}'
+        page = self.result_page(outcome(status="failed", operation="validate", error=error), status="failed")
+        self.assert_contains(page, "<p>caddy is not installed</p>", Absent("nicht installiert"))
 
     def install_demo_app(self):
         from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
@@ -118,37 +121,67 @@ class OperationResultTests(StudioTestBase):
         page = self.result_page(failed_apply, status="failed")
         self.assert_contains(
             page,
-            "Update auf 1.0.1 fehlgeschlagen. Studio führt weiter demo-app 1.0.0 als installiert.",
-            "Das Anwenden hatte begonnen; der VPS kann teilweise geändert sein.",
-            "Rückweg: der Sicherheitspunkt von vor dem Update",
-            Absent("Update nicht ausgeführt"),
+            "demo-app 1.0.1 wurde nicht installiert",
+            "Studio führt weiter 1.0.0. Der Server kann teilweise geändert sein.",
+            'action="/target/demo-app/plan/apply"',
+            'href="/packages/demo-app/edit"',
+            'href="/packages/demo-app#backups"',
         )
 
     def test_an_update_stopped_by_its_safety_point_says_that_it_did_not_run(self):
         self.install_demo_app()
-        error = "Pflicht-Sicherheitspunkt fehlgeschlagen, das Update lief nicht: demo-app ließ sich nicht stoppen"
+        error = "The backup before the update failed, the update did not run: demo-app did not stop"
         page = self.result_page(
             outcome(status="failed", operation="apply", version="1.0.1", error=error), status="failed"
         )
-        self.assertIn("Studio führt weiter demo-app 1.0.0 als installiert.", page)
-        self.assertIn("das Update lief nicht", page)
+        self.assertIn("Studio führt weiter 1.0.0.", page)
+        self.assertIn("das Update lief nicht: demo-app did not stop", page)
         self.assertNotIn("teilweise geändert", page)
 
     def test_a_failed_first_install_and_a_failed_change_name_what_holds(self):
         page = self.result_page(outcome(status="failed", operation="apply", version="1.0.0", started=True), "failed")
-        self.assertIn("demo-app gilt nicht als installiert. Das Anwenden hatte begonnen", page)
+        self.assert_contains(page, "Der Server kann teilweise geändert sein.", Absent("Studio führt weiter"))
         self.install_demo_app()
         page = self.result_page(outcome(status="failed", operation="apply", version="1.0.0", started=True), "failed")
-        self.assertIn("Änderung nicht angewendet. Studio führt demo-app 1.0.0 mit den bisherigen Werten.", page)
+        self.assertIn("Studio führt weiter 1.0.0. Der Server kann teilweise geändert sein.", page)
+
+    def test_a_failed_run_shows_the_step_that_failed_and_the_message_of_the_task(self):
+        def task(emit, _id):
+            for line in ("vpsmith: step backup\n", "ok: [managed]\n", "vpsmith: step install\n"):
+                emit(line)
+            error = 'fatal: [managed]: FAILED! => {"changed": false, "msg": "endpoint returned 502"}'
+            return outcome(status="failed", operation="apply", version="1.0.1", error=error)
+
+        session_id = self.app.config["VPSMITH_CONTAINERS"].current.session_id
+        steps = ("release", "backup", "install", "check")
+        operation = self.registry.start("run", task, session_id=session_id, shown=Shown(steps, "Demo", "1.0.1"))
+        with operation.condition:
+            operation.condition.wait_for(lambda: operation.status != "running", timeout=5)
+        self.assert_page(
+            f"/operations/{operation.id}/result",
+            "Demo 1.0.1 wurde nicht installiert",
+            "<p>endpoint returned 502</p>",
+            '<li class="done"><span>Version 1.0.1 anlegen</span></li><li class="done"><span>Daten sichern</span></li>',
+            '<li class="failed"><span>1.0.1 installieren</span></li><li class="open"><span>Prüfen, ob alles läuft</span>',
+        )
+
+    def test_the_pages_of_an_operation_select_the_area_it_belongs_to(self):
+        from vpsmith.studio.common import start_stream
+
+        areas = {"snapshot-all": "/project-backups", "test-connection": "/settings", "validate-all": "/target"}
+        for operation, area in areas.items():
+            with self.subTest(operation=operation), self.app.test_request_context():
+                started = start_stream(operation, lambda _emit: outcome(package_id=None))
+                self.events(started)
+                self.assert_page(started.headers["Location"] + "/result", f'href="{area}" aria-current="page"')
 
     def test_result_page_renders_failure_with_retry(self):
         page = self.result_page(
             outcome(status="failed", operation="validate", exit_code=1, retry_action="/target/demo-app/validate"),
             status="failed",
         )
-        self.assertIn("Fehlgeschlagen", page)
-        self.assertNotIn("Teilweise", page)
-        self.assertIn("Erneut ausführen", page)
+        self.assertIn("demo-app besteht die Prüfung nicht", page)
+        self.assertIn("Erneut versuchen", page)
 
     def test_service_log_secrets_report_and_b3_artifact_appear_on_the_result_page(self):
         from vpsmith.platform.history import write_log
@@ -163,16 +196,17 @@ class OperationResultTests(StudioTestBase):
         secrets = self.result_page(
             outcome(operation="export-secrets", version="1.0.0", recovered=("db",), unavailable=("admin",))
         )
-        self.assert_contains(secrets, "Zurückgeholt: db", "Neu zu setzen:", "admin", Absent('name="replace"'))
+        self.assert_contains(
+            secrets, "Zurückgeholt</strong><span>db", "Neu zu setzen</strong><span>admin", Absent('name="replace"')
+        )
         kept = self.result_page(outcome(operation="export-secrets", version="1.0.0", recovered=("db",), kept=("key",)))
         self.assert_contains(
             kept,
-            "Abweichend, nicht übernommen:</strong> key",
+            "Abweichend, nicht übernommen</strong><span>key",
             'action="/secrets/export/demo-app"',
             'name="version" value="1.0.0"',
             'name="replace" value="yes"',
             'name="confirmed" value="yes"',
-            Absent("Alle deklarierten Secrets sind zurückgeholt."),
         )
 
     def test_unknown_operation_result_is_404(self):
@@ -194,13 +228,11 @@ class OperationResultTests(StudioTestBase):
             mock.patch("vpsmith.platform.workflows.test_connection", side_effect=missing),
             self.assertLogs(self.app.logger, "ERROR") as logs,
         ):
-            response = self.post("/target/test", _csrf=self.csrf("/target"))
+            response = self.post("/target/test", _csrf=self.csrf("/settings"))
             operation = self.registry.get(response.headers["Location"].rsplit("/", 1)[1])
             with operation.condition:
                 operation.condition.wait_for(lambda: operation.status != "running", timeout=5)
-        self.assertEqual(
-            operation.result.error, "Zieloperation fehlgeschlagen: No such file or directory: ansible-playbook"
-        )
+        self.assertEqual(operation.result.error, "The operation failed: No such file or directory: ansible-playbook")
         self.assertIn("FileNotFoundError", "".join(logs.output))
         self.assertIn("ansible-playbook", self.client.get(f"/operations/{operation.id}/result").get_data(as_text=True))
 
@@ -214,11 +246,14 @@ class OperationResultTests(StudioTestBase):
         project = self.app.config["VPSMITH_CONTAINERS"].current.path
         save_state(project, State(project_name="ops", target=TargetState(host="203.0.113.5")))
         cases = (
-            ('fatal: [managed]: UNREACHABLE! => {"msg": "Host key verification failed."}', "Host-Key geändert"),
-            ('fatal: [managed]: UNREACHABLE! => {"msg": "port 22: Connection refused"}', "Ziel nicht erreichbar"),
+            (
+                'fatal: [managed]: UNREACHABLE! => {"msg": "Host key verification failed."}',
+                "Der Host-Key hat sich geändert",
+            ),
+            ('fatal: [managed]: UNREACHABLE! => {"msg": "port 22: Connection refused"}', "Server nicht erreichbar"),
             ('fatal: [managed]: FAILED! => {"msg": "curl: (7) Connection refused"}', None),  # the package's own task
         )
-        steps = {"Host-Key geändert": ("Host-Key-Reset planen", "/target/host-key-reset/plan")}
+        steps = {"Der Host-Key hat sich geändert": ("Host-Key zurücksetzen", "/target/host-key-reset/plan")}
         for line, hint in cases:
             with self.subTest(hint=hint):
 
@@ -227,20 +262,20 @@ class OperationResultTests(StudioTestBase):
                     return Outcome("failed", exit_code=4, retry_action="/target/test")
 
                 with mock.patch("vpsmith.platform.workflows.test_connection", side_effect=failing):
-                    response = self.post("/target/test", _csrf=self.csrf("/target"))
+                    response = self.post("/target/test", _csrf=self.csrf("/settings"))
                     operation = self.registry.get(response.headers["Location"].rsplit("/", 1)[1])
                     with operation.condition:
                         operation.condition.wait_for(lambda operation=operation: operation.status != "running", 5)
                 page = self.client.get(f"/operations/{operation.id}/result").get_data(as_text=True)
                 if hint is None:
-                    self.assertNotIn("Diagnose:", page)
-                    self.assertIn("Erneut ausführen", page)
+                    self.assertNotIn("Server nicht erreichbar", page)
+                    self.assertIn("Erneut versuchen", page)
                     continue
-                label, action = steps.get(hint, ("Verbindungstest", "/target/test"))
-                self.assertIn(f"<strong>Diagnose:</strong> {hint}", page)
+                label, action = steps.get(hint, ("Verbindung testen", "/target/test"))
+                self.assertIn(f"<strong>{hint}", page)
                 self.assertIn(f'action="{action}"', page)
                 self.assertIn(label, page)
-                self.assertNotIn("Erneut ausführen", page)
+                self.assertNotIn("Erneut versuchen", page)
 
     def test_operation_starts_without_sse_and_live_url_resumes_it(self):
         started, release = threading.Event(), threading.Event()
@@ -276,8 +311,8 @@ class HistoryFilterTests(StudioTestBase):
 
     def test_history_filters_by_package(self):
         page = self.client.get("/history?package=app-b").get_data(as_text=True)
-        self.assertIn(">app-b 1.0.0</td>", page)
-        self.assertNotIn(">app-a 1.0.0</td>", page)
+        self.assertIn("<span>app-b 1.0.0", page)
+        self.assertNotIn("<span>app-a 1.0.0", page)
 
     def test_a_run_shows_as_one_action_with_its_steps(self):
         def step(operation, package_id, started, status="success"):
@@ -289,11 +324,11 @@ class HistoryFilterTests(StudioTestBase):
             [step("stop", "app-a", 1), step("start", "app-a", 2), step("validate", "app-c", 3, "failed"), run],
         )
         page = self.client.get("/history").get_data(as_text=True)
-        self.assert_contains(page, "Alle sichern", "<summary>3 Schritte</summary>", ">Teilweise")
+        self.assert_contains(page, "Alle sichern", "<span>teilweise", "<summary>3 Schritte</summary>")
         self.assertNotIn('<option value="project"', page)  # no package of its own
         filtered = self.client.get("/history?package=app-c").get_data(as_text=True)
         self.assertIn("Alle sichern", filtered)  # one of its steps checked app-c
-        self.assertIn("Noch keine Operationen.", self.client.get("/history?package=app-x").get_data(as_text=True))
+        self.assertIn("Noch nichts passiert.", self.client.get("/history?package=app-x").get_data(as_text=True))
 
     def test_activities_show_a_hundred_actions_per_page_newest_first(self):
         actions = [
@@ -305,17 +340,15 @@ class HistoryFilterTests(StudioTestBase):
             100,
             f'href="/logs/{149:032x}"',  # the newest
             Absent(f'href="/logs/{49:032x}"'),
-            'href="/history?seite=2">Ältere Aktivitäten</a>',
+            'href="/history?seite=2">Ältere</a>',
         )
-        self.assert_entries(
-            "/history?seite=2", 50, 'href="/history?seite=1">Neuere Aktivitäten</a>', Absent("Ältere Aktivitäten")
-        )
-        self.assert_entries("/history?package=app-a", 75, Absent("Ältere Aktivitäten"))  # 75 entries fit on one page
+        self.assert_entries("/history?seite=2", 50, 'href="/history?seite=1">Neuere</a>', Absent("Ältere"))
+        self.assert_entries("/history?package=app-a", 75, Absent("Ältere"))  # 75 entries fit on one page
 
     def assert_entries(self, path, count, *parts):
         """The page at the path shows `count` entries of the history. Then it has each part, but no `Absent` part."""
         page = self.client.get(path).get_data(as_text=True)
-        self.assertEqual(page.count(">Protokoll anzeigen</a>"), count)
+        self.assertEqual(page.count(">Protokoll</a>"), count)
         self.assert_contains(page, *parts)
 
     def test_large_log_view_is_bounded_but_download_is_complete(self):

@@ -22,7 +22,7 @@ from vpsmith.platform.gitsync import GitRepo, commit_changes, initialize_reposit
 from vpsmith.platform.model import GitSource, PackageRef, TargetState
 from vpsmith.platform.releases import ReleaseSource, create_release, release_catalog
 from vpsmith.platform.runner import OperationContext, run_operation
-from vpsmith.platform.secrets import ensure_local_age_identity, ensure_secret_values
+from vpsmith.platform.secrets import ensure_local_age_identity, generate_missing_secrets, merge_secret_values
 from vpsmith.platform.state import load_state, save_state
 from vpsmith.platform.tools import run
 from vpsmith.platform.workspace import Workspace
@@ -107,7 +107,9 @@ def generate(destination: Path) -> None:
         commit_changes(GitRepo(repo, None), "Add compatibility packages\n", push=False)
         _core, core_tag = create_release(ReleaseSource(GitRepo(repo, None), remote=False), "core-compat")
         _app, app_tag = create_release(ReleaseSource(GitRepo(repo, None), remote=False), "app-compat")
-        ensure_secret_values(opened.path, {"admin_password": "compat admin password"}, ("session_key", "app_key"))
+        merge_secret_values(opened.path, "core-compat", {"admin_password": "compat admin password"})
+        generate_missing_secrets(opened.path, "core-compat", ("session_key",))
+        generate_missing_secrets(opened.path, "app-compat", ("app_key",))
         core_ref = PackageRef.with_inputs("core-compat", "1.0.0", core_tag, CORE_INPUTS)
         target = TargetState(TARGET.host, bootstrap_complete=True, core=core_ref)
         target = replace(target, apps=(PackageRef("app-compat", "1.0.0", app_tag),))

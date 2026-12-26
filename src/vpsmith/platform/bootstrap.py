@@ -36,14 +36,14 @@ TRANSPORT_CLASSES = (
     ("unreachable", re.compile(r"unreachable!|unreachable=[1-9]")),
 )
 BOOTSTRAP_HINTS = {
-    "host_key": "Host-Key geändert — prüfe den Fingerabdruck beim Provider; bei legitimem Wechsel Host-Key-Reset in den Einstellungen.",
-    "auth": "SSH-Zugang abgelehnt — prüfe SSH-Benutzer und ob der VPSmith-Public-Key auf dem Ziel hinterlegt ist.",
-    "unreachable": "Ziel nicht erreichbar — prüfe Host/IP, SSH-Port und Firewall-Regeln beim Provider.",
-    "cloud_init_running": "Cloud-init läuft noch — warte ein paar Minuten und prüfe erneut; Core bleibt bis zum Erfolg blockiert.",
-    "cloud_init_failed": "Cloud-init fehlgeschlagen — prüfe die Provider-Konsole; nach Korrektur erneut prüfen.",
-    "python_missing": "Python 3 fehlt auf dem Ziel — anderes Image wählen oder Python 3 installieren.",
-    "sudo_password": "sudo verlangt ein Passwort — der SSH-Benutzer braucht passwortloses sudo (NOPASSWD), weil VPSmith kein sudo-Passwort übergibt.",
-    "unknown": "Ursache unklar — sieh dir das Ausgabeprotokoll der Bootstrap-Prüfung an.",
+    "host_key": "The host key changed. Compare the fingerprint at the provider. If the change is expected, reset the host key.",
+    "auth": "SSH access denied. Check the SSH user and that the server has the public key of this project.",
+    "unreachable": "Server not reachable. Check the address, the SSH port and the firewall at the provider.",
+    "cloud_init_running": "Cloud-init is still running. Wait a few minutes and check again.",
+    "cloud_init_failed": "Cloud-init failed. Look at the provider console, correct the cause and check again.",
+    "python_missing": "Python 3 is missing on the server. Choose another image or install Python 3.",
+    "sudo_password": "sudo asks for a password. The SSH user needs sudo without a password (NOPASSWD).",
+    "unknown": "Unknown cause. Read the log of the connection check.",
 }
 
 
@@ -80,7 +80,8 @@ def generate_ssh_keypair(directory: Path, *, execute=run) -> tuple[Path, Path]:
     """A new ed25519 key pair without passphrase, ``id_ed25519`` and ``id_ed25519.pub`` in ``directory``."""
     private_key, public_key = Path(directory) / "id_ed25519", Path(directory) / "id_ed25519.pub"
     Path(directory).mkdir(parents=True, exist_ok=True)
-    argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(private_key)]
+    # Without a comment of its own, ssh-keygen writes the user and the host name of this computer onto the server.
+    argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vpsmith", "-f", str(private_key)]
     try:
         result = execute(argv)
     except OSError as exc:

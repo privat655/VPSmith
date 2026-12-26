@@ -9,6 +9,7 @@ from vpsmith.platform.overview import (
     GitSummary,
     OverviewFacts,
     Rollback,
+    failed_install,
     last_validation,
     next_action,
     package_health,
@@ -209,6 +210,30 @@ class NextActionTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(action_for(state, GitSummary(kind), history, {}, True).kind, "validation_failed")
 
+    def test_waiting_packages_and_failed_installs_are_never_all_clear(self):
+        state = make_state(target=make_target(core=ref("core-x"), apps=(ref("app-y"),)))
+        fresh = [entry(package_id="core-x"), entry(package_id="app-y")]
+        clean = GitSummary("clean")
+        waiting = next_action(OverviewFacts(state, clean, fresh, {}, True, waiting=("app-y",)))
+        self.assertEqual((waiting.kind, waiting.package_id), ("waiting", "app-y"))
+        failed = next_action(
+            OverviewFacts(state, clean, fresh, {}, True, waiting=("core-x",), failed_installs=("app-y",))
+        )
+        self.assertEqual((failed.kind, failed.package_id), ("install_failed", "app-y"))
+
+    def test_an_install_counts_as_failed_until_the_next_one_succeeds(self):
+        failed = entry(package_id="app-y", operation="apply", status="failed")
+        self.assertEqual(failed_install([failed, entry(package_id="app-y")], "app-y"), failed)
+        self.assertIsNone(failed_install([failed], "core-x"))
+        for status in ("success", "partial"):  # a partial install is there, only its check failed
+            self.assertIsNone(
+                failed_install([failed, entry(package_id="app-y", operation="apply", status=status)], "app-y")
+            )
+        self.assertIsNone(failed_install([failed, entry(operation="bootstrap")], "app-y"))  # another server
+        removed = entry(package_id="app-y", operation="remove")
+        self.assertIsNone(failed_install([failed, removed], "app-y"))
+        self.assertEqual(failed_install([failed, {**removed, "status": "failed"}], "app-y"), failed)
+
     def test_failed_then_stale_then_clear(self):
         core = ref("core-x")
         state = make_state(target=make_target(core=core, apps=(ref("app-y"),)))
@@ -228,7 +253,7 @@ def snapshot(package_id, days_ago, *, paths=("/srv/data",), restored_days_ago=No
 
 
 class RebuildTests(unittest.TestCase):
-    """After "Ziel neu setzen" the next successful bootstrap starts the current target."""
+    """After "Neuer Server" the next successful bootstrap starts the current target."""
 
     def setUp(self):
         self.state = make_state(target=make_target(core=ref("core-x"), apps=(ref("app-y"),)))

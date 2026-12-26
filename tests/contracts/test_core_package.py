@@ -92,7 +92,7 @@ class CorePackageContractTests(unittest.TestCase):
         self.assertNotIn("caddy", manifest)
         self.assertNotIn("authelia", manifest)
         for secret in manifest["secrets"]:
-            self.assertEqual(set(secret) <= {"id", "source", "label", "help"}, True)
+            self.assertEqual(set(secret) <= {"id", "source", "pattern", "label", "help"}, True)
         password = next(item for item in manifest["secrets"] if item["source"] == "user")
         self.assertEqual(password["id"], "authelia_admin_password")
         self.assertNotIn("hash", password["label"].lower())

@@ -12,11 +12,26 @@ class OperationStreamError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class Shown:
+    """What the pages show about an operation besides its title."""
+
+    steps: tuple[str, ...] = ()  # the names of the steps, in order (`tools.step`)
+    package: str = ""  # the display name of its package
+    version: str = ""
+    area: str = "packages"  # the navigation area of its pages
+    inputs: dict | None = None  # the inputs of an install, for a second try
+
+
+NOTHING_SHOWN = Shown()
+
+
 @dataclass(slots=True)
 class StreamingOperation:
     id: str
     title: str
     session_id: str
+    shown: Shown = NOTHING_SHOWN
     output: OutputBuffer = field(default_factory=OutputBuffer)
     status: str = "pending"
     error: str | None = None
@@ -26,6 +41,11 @@ class StreamingOperation:
     started_at: float | None = None
     duration_seconds: float | None = None
     cancellation: Cancellation = field(default_factory=Cancellation, repr=False)
+
+    @property
+    def elapsed(self) -> int:
+        """The seconds since the start."""
+        return 0 if self.started_at is None else int(time.monotonic() - self.started_at)
 
     def events_after(self, offset: int) -> tuple[list[dict], int | None]:
         """The messages after line `offset`, and the line for the next call (`None` after the last message).
@@ -67,10 +87,10 @@ class OperationRegistry:
         self._lock = threading.Lock()  # guards the operation table
         self._target = threading.Lock()  # held for the whole lifetime of one target operation
 
-    def start(self, title: str, task, *, session_id: str) -> StreamingOperation:
+    def start(self, title: str, task, *, session_id: str, shown: Shown = NOTHING_SHOWN) -> StreamingOperation:
         if not self._target.acquire(blocking=False):
             raise OperationStreamError("another target operation is already running")
-        operation = StreamingOperation(id=uuid.uuid4().hex, title=title, session_id=session_id, task=task)
+        operation = StreamingOperation(uuid.uuid4().hex, title, session_id, shown, task=task)
         try:
             with self._lock:
                 completed = [key for key, item in self._operations.items() if item.status not in {"pending", "running"}]
@@ -116,10 +136,9 @@ class OperationRegistry:
     def running(self) -> bool:
         return self._target.locked()
 
-    def cancel(self, operation_id: str, *, session_id: str) -> None:
+    def cancel(self, operation: StreamingOperation) -> None:
         """Stop the running operation's commands; its remaining steps refuse to start (no target rollback)."""
-        operation = self.get(operation_id)
-        if operation.session_id != session_id or operation.status != "running":
+        if operation.status != "running":
             raise OperationStreamError("operation is not running")
         operation.cancellation.cancel()
 

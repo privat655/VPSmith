@@ -1,56 +1,58 @@
 {% extends "base.html" %}
-{% from "_macros.html" import check with context %}
-{% block title %}Ergebnis{% endblock %}
+{% from "_macros.html" import check, post with context %}
+{% set active_area, live = operation.shown.area, True %}
+{% block title %}{{ view.title }}{% endblock %}
 {% block content %}
-  {% set unsupported = operation.status == 'unsupported' %}
-  {% set failed = operation.status != 'success' %}
-  {% set partial = failed and result and result.partial %}
-  {% set error = operation.error or (result.error if result else None) %}
-  <header>
-    <p class="eyebrow">Ergebnis</p>
-    <h1 class="{{ 'ok' if not failed else ('warn' if partial or unsupported else 'danger') }}">{{ 'Erfolgreich' if not failed else ('Nicht unterstützt' if unsupported else (view.partial if partial else 'Fehlgeschlagen')) }}</h1>
-    <p>{{ operation.title }}</p>
-  </header>
-  <section class="{{ 'notice danger' if failed and not partial else ('notice' if partial else '') }}">
-    {% if view.state %}<p><strong>{{ view.state }}</strong></p>{% endif %}
-    {% if error %}<p>Ursache: {{ error }}</p>{% endif %}
-    {% if view.diagnosis %}<p><strong>Diagnose:</strong> {{ view.diagnosis }}</p>{% endif %}
-    {% if result and result.warning %}<p class="warn"><strong>Hinweis:</strong> {{ result.warning }}</p>{% endif %}
-    {% if result and result.exit_code is not none %}<p><small>Exit-Code {{ result.exit_code }} · Dauer {{ operation.duration_seconds }} s</small></p>{% endif %}
-    {% if view.artifact %}<p>Neuer App-Export: <a href="/module-backups/{{ result.package_id }}/{{ view.artifact }}">{{ view.artifact }}</a> (unter <a href="/project-backups">Sicherungen</a> gelistet)</p>{% endif %}
+  {% set package_page = '/packages/' ~ result.package_id if result and result.package_id else None %}
+  {% if view.tone == 'ok' and result and result.operation in ('apply', 'restore', 'bootstrap') %}
+    <div class="finished">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M4 32h13v-4h43v6c-10 1-17 6-19 13v5h7v7H18v-7h7v-5C15 46 6 41 4 32Z"/><g class="spark"><path d="M32 20V8M22 21l-6-9M42 21l6-9M14 25 4 20M50 25l10-5"/></g></svg>
+      <h1>{{ view.title }}</h1>
+      <p class="aside">{{ _("Fertig in {seconds} Sekunden", seconds=operation.duration_seconds|round|int) }}</p>
+      <div class="actions">
+        {% if view.url %}<a class="button main" href="{{ view.url }}" target="_blank" rel="noopener">{{ _("{name} öffnen", name=operation.shown.package) }}</a>{% endif %}
+        <a class="button {{ 'main' if not view.url }}" href="{{ '/setup' if in_setup else '/target' }}">{{ _("Einrichtung fortsetzen") if in_setup else _("Zur Übersicht") }}</a>
+        {% if result.operation_id %}<a class="text" href="/logs/{{ result.operation_id }}">{{ _("Protokoll") }}</a>{% endif %}
+      </div>
+    </div>
+  {% else %}
+    <h1>{{ view.title }}</h1>
+    {% if view.state %}<p class="aside">{{ view.state }}</p>{% endif %}
+    {% if view.error or view.diagnosis %}
+      <div class="error" role="alert">{% if view.diagnosis %}<p><strong>{{ view.diagnosis }}</strong></p>{% endif %}{% if view.error and view.error != view.diagnosis %}<p>{{ view.error }}</p>{% endif %}{% if result and result.exit_code %}<p class="aside">{{ _("Exit-Code {code}", code=result.exit_code) }}</p>{% endif %}</div>
+    {% endif %}
+    {% if view.steps %}
+      <ol class="steps">{% for label, tone in view.steps %}<li class="{{ tone }}"><span>{{ label }}</span></li>{% endfor %}</ol>
+    {% endif %}
+    {% if view.artifact %}<p><a href="/module-backups/{{ result.package_id }}/{{ view.artifact }}">{{ view.artifact }}</a></p>{% endif %}
     {% if view.secrets %}
-      <p>Zurückgeholt: {{ view.secrets[0]|join(', ') or 'keine' }}</p>
-      <p>{% if view.secrets[1] %}<strong>Neu zu setzen:</strong> {{ view.secrets[1]|join(', ') }}{% elif not view.secrets[2] %}Alle deklarierten Secrets sind zurückgeholt.{% endif %}</p>
+      <ul class="rows">
+        {% if view.secrets[0] %}<li><strong>{{ _("Zurückgeholt") }}</strong><span>{{ view.secrets[0]|join(', ') }}</span></li>{% endif %}
+        {% if view.secrets[1] %}<li><strong>{{ _("Neu zu setzen") }}</strong><span>{{ view.secrets[1]|join(', ') }}</span></li>{% endif %}
+        {% if view.secrets[2] %}<li><strong>{{ _("Abweichend, nicht übernommen") }}</strong><span>{{ view.secrets[2]|join(', ') }}</span></li>{% endif %}
+      </ul>
       {% if view.secrets[2] %}
-        <p class="warn"><strong>Abweichend, nicht übernommen:</strong> {{ view.secrets[2]|join(', ') }}. Der Server liefert dafür einen anderen Wert als das Projekt. Studio hat den gespeicherten Wert behalten.</p>
         <details>
-          <summary>Gespeicherte Werte durch die Werte vom Server ersetzen</summary>
+          <summary>{{ _("Gespeicherte Werte durch die Werte vom Server ersetzen") }}</summary>
           <form method="post" action="/secrets/export/{{ result.package_id }}">
             <input type="hidden" name="_csrf" value="{{ csrf_token }}">
             <input type="hidden" name="version" value="{{ result.version }}">
             <input type="hidden" name="replace" value="yes">
-            {{ check('confirmed', 'Die bisher gespeicherten Werte gehen verloren. Zurück führt nur eine ältere Projektdatei.', consequence=True, required=True) }}
-            <button class="danger">Erneut rückholen und ersetzen</button>
-          </form>
+            {{ check('confirmed', _("Die gespeicherten Werte gehen verloren. Zurück führt nur eine ältere Projektdatei."), required=True) }}
+            <div class="actions"><button class="danger">{{ _("Zurückholen und ersetzen") }}</button></div></form>
         </details>
       {% endif %}
     {% endif %}
-    <div class="inline">
-      {% if view.next %}
-        <form class="inline" method="post" action="{{ view.next[1] }}">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">{{ view.next[0] }}</button></form>
-      {% endif %}
-      {% if result and result.package_id %}<a class="button {{ 'secondary' if view.next else 'primary' }}" href="/packages/{{ result.package_id }}">Package öffnen</a>{% endif %}
-      {% if result and result.snapshot %}<a class="button secondary" href="/project-backups">Sicherungen</a>{% endif %}
-      {% if result and result.operation_id %}<a class="button secondary" href="/logs/{{ result.operation_id }}">Ausgabeprotokoll</a>{% endif %}
-      <a class="button secondary" href="/history">Aktivitäten</a>
+    {% if view.error_tail %}<details open><summary>{{ _("Letzte Ausgabe") }}</summary><pre class="terminal" tabindex="0" data-at-end>{{ view.error_tail }}</pre></details>{% endif %}
+    {% if view.log_tail is not none %}<pre class="terminal" tabindex="0" data-at-end>{{ view.log_tail }}</pre>{% endif %}
+    <div class="actions">
+      {% if view.next %}{{ post(view.next[1], view.next[0], view.next[2], 'main') }}{% endif %}
+      {% if view.tone != 'ok' and package_page and result.operation == 'apply' %}<a class="button" href="{{ package_page }}/edit">{{ _("Dateien bearbeiten") }}</a>{% endif %}
+      {% if view.tone != 'ok' and package_page and result.snapshot and result.operation in ('apply', 'restore') %}<a class="button" href="{{ package_page }}#backups">{{ _("Sicherung zurückspielen") }}</a>{% endif %}
+      {% if result and result.operation == 'ssh-key-rotate' and view.tone == 'ok' %}<a class="button main" href="/project-backups">{{ _("Neue Projektdatei exportieren") }}</a>{% endif %}
+      {% if package_page %}<a class="button {{ 'main' if view.tone == 'ok' }}" href="{{ package_page }}">{{ _("Package öffnen") }}</a>{% else %}<a class="button {{ 'main' if view.tone == 'ok' and result and result.operation != 'ssh-key-rotate' }}" href="{{ '/setup' if in_setup else '/target' }}">{{ _("Einrichtung fortsetzen") if in_setup else _("Zur Übersicht") }}</a>{% endif %}
+      {% if result and result.operation_id %}<a class="text" href="/logs/{{ result.operation_id }}">{{ _("Ganzes Protokoll") }}</a>{% endif %}
     </div>
-  </section>
-  {% if view.log_tail is not none %}
-    <section>
-      <h2>Dienstprotokoll <small>(letzte Zeilen)</small></h2>
-      <pre class="terminal" tabindex="0">{{ view.log_tail }}</pre>
-    </section>
   {% endif %}
-  <p><a href="/target">Zur Übersicht</a></p>
+  {% if result and result.warning %}<p class="band hot">{{ result.warning|translated }}</p>{% endif %}
 {% endblock %}

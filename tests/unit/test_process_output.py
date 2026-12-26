@@ -254,3 +254,22 @@ def test_stream_stops_a_reader_that_leaves_early_and_reports_failed_commands():
         assert data.read(4) == b"xxxx"
     with pytest.raises(OSError, match="exit code 3"), stream([sys.executable, "-c", "raise SystemExit(3)"]) as data:
         assert data.read() == b""
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        'fatal: [managed]: FAILED! => {"censored": "the output has been hidden", "changed": false}\n',
+        'fatal: [managed]: FAILED! => {\n    "assertion": "x",\n    "msg": "set a longer password"\n}\n',
+    ],
+)
+def test_runner_shows_the_message_of_a_failed_task_when_the_failure_line_has_none(tmp_path, failure):
+    lines = "[ERROR]: Task failed: Action failed: set a longer password\n" + failure + "PLAY RECAP ****\n"
+
+    def execute(argv, *, output_callback, **kwargs):
+        return run(
+            [sys.executable, "-c", f"import sys; sys.stdout.write({lines!r}); sys.exit(2)"],
+            output_callback=output_callback,
+        )
+
+    assert validate_with_secret(tmp_path, "synthetic-private-value", execute).error == "set a longer password"

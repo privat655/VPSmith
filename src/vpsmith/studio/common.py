@@ -17,65 +17,19 @@ from vpsmith.platform.containers import ContainerError, ContainerStore, OpenCont
 from vpsmith.platform.gitsync import GitSyncError
 from vpsmith.platform.history import HistoryEntry, append_history, open_log, read_history
 from vpsmith.platform.lifecycle import LifecycleError
-from vpsmith.platform.manifest import InputSpec, ModulePackage
-from vpsmith.platform.operations import OperationStreamError
+from vpsmith.platform.manifest import InputSpec, ModulePackage, matches
+from vpsmith.platform.operations import NOTHING_SHOWN, OperationStreamError, Shown
 from vpsmith.platform.runner import RunnerError
 from vpsmith.platform.tools import Cancelled, OutputError, shorten
 from vpsmith.platform.workflows import Outcome, WorkflowFailure
 from vpsmith.platform.workspace import Workspace
 
-NAV_AREAS = (
-    ("overview", "Übersicht", "/target"),
-    ("packages", "Packages", "/packages"),
-    ("activity", "Aktivitäten", "/history"),
-    ("backups", "Sicherungen", "/project-backups"),
-    ("settings", "Einstellungen", "/settings"),
-)
-OP_LABELS = {
-    "apply": "Anwenden",
-    "remove": "Entfernen",
-    "validate": "Prüfen",
-    "validate-all": "Alle prüfen",
-    "logs": "Dienstprotokoll",
-    "start": "Starten",
-    "stop": "Stoppen",
-    "restart": "Neu starten",
-    "bootstrap": "Bootstrap-Check",
-    "test-connection": "Verbindungstest",
-    "move-connection": "Verbindung wechseln",
-    "snapshot": "Sicherheitspunkt",
-    "snapshot-all": "Alle sichern",
-    "restore": "Restore",
-    "backup": "App-Export",
-    "export-secrets": "Secrets rückholen",
-    "release": "Freigabe",
-    "retarget": "Ziel neu setzen",
-    "discard-target": "Ziel verworfen",
-    "host-key-reset": "Host-Key zurücksetzen",
-    "password-change": "Projekt-Passwort ändern",
-    "ssh-key-rotate": "SSH-Schlüssel erneuern",
-    "git-rebase": "Nachziehen",
-    "git-adopt": "GitHub-Stand übernehmen",
-}
-STATUS_LABELS = {
-    "success": "Erfolgreich",
-    "partial": "Teilweise",
-    "failed": "Fehlgeschlagen",
-    "unsupported": "Nicht unterstützt",
-    "pending": "Warten",
-    "running": "Läuft",
-}
+from .i18n import _, translated
+from .texts import AREAS, operation_title
+
 # Platform errors whose message is safe and useful to show in a failed operation.
 REPORTED_ERRORS = (AnsibleError, BackupError, Cancelled, GitSyncError, LifecycleError, RunnerError, OutputError)
 FAILURE_TAIL = 100  # the last output lines a failed run's connection cause is read from
-
-
-def op_label(name):
-    return OP_LABELS.get(name, name)
-
-
-def status_label(name):
-    return STATUS_LABELS.get(name, name)
 
 
 def containers():
@@ -99,7 +53,7 @@ def workspace() -> Workspace:
         if current is None:
             if request.method == "GET":
                 abort(redirect("/"))
-            abort(409, "Kein Projekt geöffnet.")
+            abort(409, "No project is open.")
         # A concurrent GET must not render old workspace content with the next project's form token.
         g.project_csrf_token = csrf_token(current)
         g.workspace = Workspace(current.path, current.backups)
@@ -114,9 +68,9 @@ def _format_value(value):
     if value is None:
         return "—"
     if value is True:
-        return "ja"
+        return _("ja")
     if value is False:
-        return "nein"
+        return _("nein")
     return str(value)
 
 
@@ -139,13 +93,13 @@ def connection_form(form: str) -> AnsibleTarget:
     try:
         port = int(request.form.get("ssh_port", "22"))
     except ValueError:
-        raise FormError("Der SSH-Port muss eine Zahl von 1 bis 65535 sein.", form, "ssh_port") from None
+        raise FormError("The SSH port must be a number from 1 to 65535.", form, "ssh_port") from None
     try:
         return AnsibleTarget(
             request.form.get("host", "").strip(), request.form.get("ssh_user", "vpsmith").strip(), port
         )
     except AnsibleError as exc:
-        field = "ssh_user" if "Benutzer" in str(exc) else "ssh_port" if "Port" in str(exc) else "host"
+        field = "ssh_user" if "SSH user" in str(exc) else "ssh_port" if "SSH port" in str(exc) else "host"
         raise FormError(str(exc), form, field) from None
 
 
@@ -168,180 +122,22 @@ def form_inputs(package: ModulePackage, *, form: str) -> dict[str, object]:
 def _require(spec: InputSpec, form: str, field: str) -> None:
     """Reject the empty value of a `required` input without a default."""
     if spec.required and spec.default is None:
-        raise FormError(f"{spec.label or spec.id} ist erforderlich.", form, field)
+        raise FormError(_("Bitte ausfüllen: {field}", field=spec.label or spec.id), form, field)
 
 
 def _filled(spec: InputSpec, raw: str, form: str, field: str) -> object:
     """The value of an input that is not empty. A value that the input does not accept rejects the form."""
     label = spec.label or spec.id
     if spec.type == "choice" and raw not in spec.choices:
-        raise FormError(f"{label}: ungültige Auswahl.", form, field)
+        raise FormError(_("Bitte auswählen: {field}", field=label), form, field)
+    if not matches(spec, raw):
+        raise FormError(_("Ungültiger Wert: {field}", field=label), form, field)
     if spec.type != "integer":
         return raw
     try:
         return int(raw)
     except ValueError:
-        raise FormError(f"{label} muss eine ganze Zahl sein.", form, field) from None
-
-
-_NEXT_ACTION_VIEW = {
-    "connect_source": (
-        "Package-Quelle wählen",
-        "Verwende lokales Git oder verbinde ein bestehendes privates GitHub-Repository.",
-        "/setup",
-        "Einrichtung öffnen",
-        "href",
-    ),
-    "adopt_core_release": (
-        "Core-Freigabe erstellen",
-        "Übernehme ein Core-Beispiel und gib eine erste Version frei.",
-        "/packages",
-        "Packages öffnen",
-        "href",
-    ),
-    "configure_target": (
-        "Ziel-VPS einrichten",
-        "Lege Host, SSH-Zugang und Cloud-init für den Ziel-VPS fest.",
-        "/setup",
-        "Einrichtung öffnen",
-        "href",
-    ),
-    "git_unreachable": (
-        "GitHub nicht erreichbar",
-        "Die Package-Quelle antwortet nicht. Prüfe Netz oder PAT.",
-        "/settings",
-        "Einstellungen öffnen",
-        "href",
-    ),
-    "git_diverged": (
-        "Abweichung von GitHub klären",
-        "Lokale Commits und GitHub weichen ab. Ziehe deine Commits nach oder übernimm den GitHub-Stand.",
-        "/packages",
-        "Packages öffnen",
-        "href",
-    ),
-    "git_behind": (
-        "GitHub-Änderungen holen",
-        "Auf GitHub liegt ein neuer Stand. Synchronisiere ihn vor weiteren Änderungen.",
-        "/packages",
-        "Packages öffnen",
-        "href",
-    ),
-    "git_ahead": (
-        "Lokale Commits pushen",
-        "Lokale Commits sind noch nicht auf GitHub. Pushe sie vor der nächsten Freigabe.",
-        "/packages",
-        "Packages öffnen",
-        "href",
-    ),
-    "git_dirty": (
-        "Lokale Änderungen speichern",
-        "Die Arbeitskopie enthält noch nicht gespeicherte Änderungen.",
-        "/packages",
-        "Packages öffnen",
-        "href",
-    ),
-    "bootstrap": (
-        "Erstverbindung prüfen",
-        "Prüfe, ob Cloud-init auf dem Ziel erfolgreich abgeschlossen ist. Core bleibt bis dahin blockiert.",
-        "/target/bootstrap",
-        "Verbinden & prüfen",
-        "form",
-    ),
-    "apply_core": (
-        "Core anwenden",
-        "Installiere die freigegebene Core-Version {version}.",
-        "/packages/{package}#naechster-schritt",
-        "Core öffnen",
-        "href",
-    ),
-    "adopt_core": (
-        "Core-Bestand übernehmen",
-        "Hole zuerst rückholbare Secrets vom Bestand. Danach wendest du die passende Core-Freigabe an.",
-        "/packages",
-        "Core wählen",
-        "href",
-    ),
-    "rebuild_apply": (
-        "Neuaufbau: {package} anwenden",
-        "Wende die installierte Version {version} auf dem neuen Ziel an. Die Daten spielst du danach zurück.",
-        "/packages/{package}#naechster-schritt",
-        "Package öffnen",
-        "href",
-    ),
-    "rebuild_first_app": (
-        "Neuaufbau: DNS umstellen, dann {package} anwenden",
-        "Der Core ist zurück. Stelle DNS jetzt auf die neue Adresse des VPS um, falls noch nicht geschehen; die "
-        "Apps brauchen sie für Zertifikate und Aufrufe von außen. Wende dann die installierte Version {version} an. "
-        "Die Daten spielst du danach zurück.",
-        "/packages/{package}#naechster-schritt",
-        "Package öffnen",
-        "href",
-    ),
-    "rebuild_restore": (
-        "Neuaufbau: Daten von {package} zurückspielen",
-        "Spiele den Sicherheitspunkt vom {when} zurück. Erstellst du stattdessen einen neuen, startet {package} "
-        "ohne die alten Daten.",
-        "/internal-snapshots/restore/plan",
-        "Restore planen",
-        "form",
-    ),
-    "update": (
-        "Update für {package}",
-        "Version {version} ist freigegeben. Prüfe den Plan und aktualisiere.",
-        "/packages/{package}#naechster-schritt",
-        "Update prüfen",
-        "href",
-    ),
-    "validation_failed": (
-        "Prüfung fehlgeschlagen: {package}",
-        "Sieh dir Ergebnis und Protokoll im Package an und prüfe erneut.",
-        "/packages/{package}",
-        "Package öffnen",
-        "href",
-    ),
-    "stale_validation": (
-        "Prüfung fällig",
-        "Die letzte Prüfung liegt länger zurück oder fehlt.",
-        "/target/validate-all",
-        "Alle Packages prüfen",
-        "form",
-    ),
-}
-
-
-def next_action_view(action):
-    entry = _NEXT_ACTION_VIEW.get(action.kind)
-    if entry is None:
-        return {}
-    title, detail, target, button, mode = entry
-    fields = {
-        "package": action.failed_package_id or action.package_id,
-        "version": action.version,
-        "when": local_time(action.created_at),
-    }
-    return {
-        "title": title.format(**fields),
-        "detail": detail.format(**fields),
-        "button": button,
-        "form": target if mode == "form" else None,
-        "href": target.format(**fields) if mode == "href" else None,
-        # A rebuild's restore step opens the plan of exactly its safety point.
-        "fields": {"snapshot": action.snapshot} if action.snapshot else {},
-    }
-
-
-def local_time(value) -> str:
-    """ISO timestamps as the administrator reads them: local date and minute."""
-    if not value:
-        return "—"
-    try:
-        moment = datetime.fromisoformat(str(value))
-    except ValueError:
-        return str(value)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return moment.astimezone().strftime("%d.%m.%Y %H:%M")
+        raise FormError(_("{field} muss eine ganze Zahl sein.", field=label), form, field) from None
 
 
 class FormError(Exception):
@@ -379,46 +175,12 @@ def submitted_form() -> dict:
 
 
 def form_rejected(error: FormError):
+    error.message = translated(error.message)
     g.form_error = error
     view = FORM_PAGES.get(request.endpoint)
     if view is None:
         return render_template("error.html", message=error.message, code=400), 400
     return view(**(request.view_args or {})), 400
-
-
-NOTICES = {
-    "adopted": "Beispiel übernommen und gespeichert. Prüfe die Dateien und plane dann die Freigabe.",
-    "created": "Gerüst angelegt und gespeichert. Fülle module.yaml und die Playbooks.",
-    "file-created": "Datei angelegt und gespeichert.",
-    "file-deleted": "Datei gelöscht; die Löschung ist gespeichert.",
-    "saved": "Commit {commit} gespeichert.",
-    "pushed": "Lokale Commits sind auf GitHub.",
-    "released": "Version {version} freigegeben (Tag vpsmith/{package}/{version}).",
-    "synced": "GitHub-Stand geholt.",
-    "rebased": "Deine Commits liegen jetzt hinter dem GitHub-Stand und sind gepusht. Prüfe die Änderungen vor der "
-    "nächsten Freigabe im Freigabe-Diff.",
-    "github-adopted": "GitHub-Stand übernommen; die lokalen Commits sind verworfen.",
-    "pat-saved": "Neue PAT geprüft und gespeichert.",
-    "password-changed": "Projekt-Passwort geändert. Ältere Projektdateien öffnen weiterhin mit dem alten Passwort: "
-    "Exportiere unter „Sicherungen“ eine frische Projektdatei und lösche die alten Kopien.",
-    "host-key-reset": "Host-Key vergessen. Vergleiche beim nächsten Kontakt den neuen Fingerabdruck.",
-    "connection": "Verbindung gespeichert.",
-    "retarget": "Neues Ziel gespeichert. Setze Cloud-init und Public Key beim Anbieter ein und prüfe den Bootstrap.",
-    "target-discarded": "Ziel verworfen. Wähle neu: einen Core für einen neuen Server oder einen bestehenden VPS.",
-    "snapshot-deleted": "Sicherheitspunkt gelöscht.",
-    "export-deleted": "App-Export gelöscht.",
-    "migrated": "Das Projekt ist auf das Datenformat dieser VPSmith-Version aktualisiert. Ältere Versionen öffnen es "
-    "nach dem nächsten Versiegeln nicht mehr; exportiere eine frische Projektdatei.",
-}
-
-
-def notice() -> str | None:
-    """The success message a redirect announced with ``?done=<key>``."""
-    template = NOTICES.get(request.args.get("done", ""))
-    if template is None:
-        return None
-    fields = ("commit", "version", "package")
-    return template.format(**{key: request.args.get(key, "")[:80] for key in fields})
 
 
 def secret_rows(package: ModulePackage) -> list[dict]:
@@ -427,18 +189,23 @@ def secret_rows(package: ModulePackage) -> list[dict]:
     return [{"spec": spec, "required": spec.id not in stored, "stored": spec.id in stored} for spec in specs]
 
 
-def start_stream(title: str, task, *, operation="operation", package: ModulePackage | None = None):
+def start_stream(operation: str, task, *, package: ModulePackage | None = None, shown: Shown = NOTHING_SHOWN):
     """Run ``task(emit) -> Outcome`` as the single target operation with a file log.
 
     The stream writes into the open container's workspace and persists that container afterwards.
     The browser is redirected to the live view, so reloading it never starts the operation again.
+    ``shown`` has the steps of the run and the inputs of an install.
     """
     store, opened, logger = containers(), containers().current, current_app.logger
     if opened is None:
         abort(409, "no project is open")
     wrapped = _StreamTask(task, operation, package, store, opened, logger)
     try:
-        stream = operation_registry().start(title, wrapped, session_id=opened.session_id)
+        shown = replace(shown, area=AREAS.get(operation, "packages"))
+        if package:
+            shown = replace(shown, package=package.display_name, version=package.version)
+        title = operation_title(operation, {"package": shown.package, "version": shown.version})
+        stream = operation_registry().start(title, wrapped, session_id=opened.session_id, shown=shown)
     except OperationStreamError as exc:
         abort(409, str(exc))
     return redirect(f"/operations/{stream.id}", code=303)
@@ -567,13 +334,13 @@ def _failure_message(exc: Exception) -> str:
     if isinstance(exc, REPORTED_ERRORS):
         return str(exc)
     if isinstance(exc, OSError) and exc.filename:  # for example a station tool that is not installed
-        return f"Zieloperation fehlgeschlagen: {exc.strerror or type(exc).__name__}: {exc.filename}"
-    return f"Zieloperation fehlgeschlagen ({type(exc).__name__}); Details stehen im Studio-Protokoll."
+        return f"The operation failed: {exc.strerror or type(exc).__name__}: {exc.filename}"
+    return f"The operation failed ({type(exc).__name__}); the Studio log has the details."
 
 
 UNSEALED = (
-    "Das Projekt ließ sich danach nicht versiegeln; der Arbeitsbereich bleibt erhalten und wird beim nächsten "
-    "Speichern oder Studio-Ende erneut versiegelt."
+    "Studio could not encrypt the project afterwards. The working copy stays and Studio encrypts it at the next "
+    "save or stop."
 )
 
 

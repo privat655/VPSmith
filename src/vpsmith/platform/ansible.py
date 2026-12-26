@@ -31,7 +31,7 @@ class AnsibleTarget:
         target_host(self.host, AnsibleError)
         ssh_user(self.user, AnsibleError)
         if not is_port(self.port):
-            raise AnsibleError("Der SSH-Port muss eine Zahl von 1 bis 65535 sein.")
+            raise AnsibleError("The SSH port must be a number from 1 to 65535.")
 
     @property
     def known_hosts_name(self) -> str:
