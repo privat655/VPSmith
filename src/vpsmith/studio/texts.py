@@ -127,6 +127,7 @@ TITLES = {
         "Sicherung von {package} wird zurückgespielt",
         "{package} läuft mit den Daten der Sicherung",
         "Die Sicherung wurde nicht zurückgespielt",
+        "Die Daten von {package} sind zurück, die Prüfung danach schlug aber fehl",
     ),
     "backup": (
         "App-Export von {package} wird erstellt",

@@ -129,6 +129,7 @@
  "Die Projektdatei wurde noch nie exportiert.": "The project file has never been exported.",
  "Die Projektdatei wurde zuletzt vor {count} Tagen exportiert.": "The project file was last exported {count} days ago.",
  "Die Sicherung wurde nicht zurückgespielt": "The backup was not restored",
+ "Die Daten von {package} sind zurück, die Prüfung danach schlug aber fehl": "The data of {package} is back, but the check afterwards failed",
  "Die Sicherungen sind nicht enthalten. Kopiere dafür den Ordner backups dazu.": "It does not contain the backups. Copy the backups folder as well.",
  "Die Verbindung ist gewechselt": "The connection is changed",
  "Die Verbindung steht": "The connection works",

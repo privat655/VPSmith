@@ -46,6 +46,10 @@ class SnapshotUnhealthy(BackupError):
     """The safety point is published, but its package did not start again or failed its validation."""
 
 
+class RestoredUnhealthy(BackupError):
+    """The data and the release of the safety point are on the target again, but the package failed its validation."""
+
+
 @dataclass(frozen=True, slots=True)
 class SnapshotInfo:
     artifact: Path

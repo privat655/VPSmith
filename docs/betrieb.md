@@ -70,12 +70,12 @@ Läuft dein Rechner selbst in einem Container, beende Studio vor dem Stoppen des
 
 ## Studio aktualisieren
 
-Wechsle im ursprünglichen Klon zum gewünschten Release-Tag. Das Beispiel aktualisiert eine ältere Installation auf `v1.5.1`.
+Wechsle im ursprünglichen Klon zum gewünschten Release-Tag. Das Beispiel aktualisiert eine ältere Installation auf `v1.5.2`.
 
 ```sh
 cd VPSmith
 git fetch --tags
-git switch --detach v1.5.1
+git switch --detach v1.5.2
 bash deploy/vpsmith update
 ```
 

@@ -15,7 +15,14 @@ from vpsmith.platform.backup import BackupError
 from vpsmith.platform.bootstrap import classify_failure
 from vpsmith.platform.containers import ContainerError, ContainerStore, OpenContainer
 from vpsmith.platform.gitsync import GitSyncError
-from vpsmith.platform.history import HistoryEntry, append_history, open_log, read_history
+from vpsmith.platform.history import (
+    HistoryEntry,
+    append_history,
+    clear_running,
+    mark_running,
+    open_log,
+    read_history,
+)
 from vpsmith.platform.lifecycle import LifecycleError
 from vpsmith.platform.manifest import InputSpec, ModulePackage, matches
 from vpsmith.platform.operations import NOTHING_SHOWN, OperationStreamError, Shown
@@ -253,6 +260,7 @@ class _StreamTask:
         """Do the task in the thread of the operation. Then seal the project, also after an error."""
         run = _Run(stream_id, datetime.now(UTC).isoformat(), time.monotonic(), len(read_history(self.opened.path)))
         try:
+            mark_running(self.opened.path, self._entry(run))
             with open_log(self.opened.path, stream_id) as log:
                 output = _Output(log, emit)
                 outcome = self._outcome(output, run)
@@ -261,6 +269,7 @@ class _StreamTask:
             if single is not None:  # the history and the result page show the log of the step, not this log
                 (self.opened.path / "logs" / f"{stream_id}.log").unlink(missing_ok=True)
         finally:
+            clear_running(self.opened.path)
             sealed = _seal(self.store, self.opened)
         return outcome if sealed else replace(outcome, warning=UNSEALED)
 
@@ -296,22 +305,32 @@ class _StreamTask:
         status = "partial" if outcome.partial else outcome.status
         if [(step.get("operation"), step.get("status")) for step in steps] == [(self.operation, status)]:
             return steps[0]
+        duration = round(time.monotonic() - run.started, 1)
         append_history(
             self.opened.path,
-            HistoryEntry(
-                run.id,
-                self.operation,
-                self.package_id or "project",
-                self.package.version if self.package else "unknown",
-                status,
-                outcome.exit_code,
-                f"logs/{run.id}.log",
+            replace(
+                self._entry(run),
+                status=status,
+                exit_code=outcome.exit_code,
                 error=outcome.error,
-                started_at=run.started_at,
-                duration_seconds=round(time.monotonic() - run.started, 1),
+                duration_seconds=duration,
             ),
         )
         return None
+
+    def _entry(self, run: _Run) -> HistoryEntry:
+        """The history entry of the operation while it runs."""
+        version = self.package.version if self.package else "unknown"
+        return HistoryEntry(
+            run.id,
+            self.operation,
+            self.package_id or "project",
+            version,
+            "running",
+            None,
+            f"logs/{run.id}.log",
+            started_at=run.started_at,
+        )
 
     def _linked(self, outcome: Outcome, single: dict | None, run: _Run) -> Outcome:
         """The outcome with the operation, the package and the log that the result page shows.

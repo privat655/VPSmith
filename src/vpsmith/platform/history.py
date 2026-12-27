@@ -2,15 +2,20 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+
+from .files import write_durably
 
 # The target steps a run takes; only these become steps of the run they ran in.
 STEPS = frozenset(
     {"apply", "validate", "remove", "start", "stop", "restart", "logs", "backup", "export-secrets", "bootstrap"}
 )
+READING = frozenset({"bootstrap", "export-secrets", "logs"})  # these change nothing on the server
 LAST_ENTRY_WINDOW = 256 * 1024  # bytes at the end of the history that hold its newest entry
+RUNNING = Path("history") / "running.json"  # the operation that runs now; it stays only if Studio dies meanwhile
+INTERRUPTED = "Studio ended during this operation. The server can be partly changed and the service can be stopped."
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +135,55 @@ def record_action(
             duration_seconds=0.0,
         ),
     )
+
+
+def mark_running(data_dir: Path, entry: HistoryEntry) -> None:
+    path = Path(data_dir) / RUNNING
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_durably(path, json.dumps(asdict(entry)).encode())
+
+
+def clear_running(data_dir: Path) -> None:
+    (Path(data_dir) / RUNNING).unlink(missing_ok=True)
+
+
+def close_interrupted(data_dir: Path) -> None:
+    """Record the operation that a dead Studio left behind as failed, with a failed check of each package it touched.
+
+    Its last check says nothing any more: the operation can have stopped the service. The overview asks for a new one.
+    """
+    entry = _running(data_dir)
+    if entry is not None:
+        failed = replace(entry, status="failed", error=INTERRUPTED)
+        append_history(data_dir, failed)
+        for package_id, version in _touched(data_dir, entry).items():
+            append_history(
+                data_dir, replace(failed, operation="validate", package_id=package_id, package_version=version)
+            )
+    clear_running(data_dir)
+
+
+def _running(data_dir: Path) -> HistoryEntry | None:
+    """The operation of the marker, or None if there is no marker or a dead Studio cut it short."""
+    try:
+        return HistoryEntry(**json.loads((Path(data_dir) / RUNNING).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _touched(data_dir: Path, entry: HistoryEntry) -> dict[str, str]:
+    """The packages that the operation left stopped, and its own package if it changes the server: id and version."""
+    begun = _started(asdict(entry))
+    last = {step.get("package_id"): step for step in read_history(data_dir) if _not_before(step, begun)}
+    touched = {step["package_id"]: step["package_version"] for step in last.values() if step["operation"] == "stop"}
+    if entry.package_id != "project" and entry.operation not in READING:
+        touched[entry.package_id] = entry.package_version
+    return touched
+
+
+def _not_before(step: dict, begun: datetime | None) -> bool:
+    started = _started(step)
+    return None not in (begun, started) and started >= begun
 
 
 def append_history(data_dir: Path, entry: HistoryEntry) -> Path:

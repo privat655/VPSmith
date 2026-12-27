@@ -64,7 +64,7 @@ ensure_packages() {
 lock_data() { # no Studio can start while projects are copied or exchanged
     install -d -m 0700 "$data"
     exec 9<>"$data/studio.lock"
-    flock -n 9 || die "another Studio process still uses $data; stop it first."
+    flock -n 9 || die "Studio or another vpsmith command still uses $data; run vpsmith stop, then try again."
 }
 
 # --- versions: $app/versions/<id>, $app/current and $app/previous point at one ----------------
@@ -107,6 +107,8 @@ build_version() { # sets id; venvs and editable installs keep absolute paths, so
     local dir tool
     dir=$(mktemp -d "$app/versions/$version.XXXXXX")
     id=${dir##*/}
+    building=$dir
+    trap 'rm -rf "$building"' EXIT # a failed build leaves no half version behind
     say "Installing VPSmith $version into $dir ..."
     tar -C "$src" --exclude=__pycache__ -cf - pyproject.toml constraints.txt requirements.yml src automation \
         packages-examples deploy/vpsmith | tar -C "$dir" -xf -
@@ -122,6 +124,7 @@ build_version() { # sets id; venvs and editable installs keep absolute paths, so
     printf '%s (ansible-core %s, community.general %s)\n' "$version" \
         "$("$dir/venv/bin/python" -c 'import importlib.metadata as m; print(m.version("ansible-core"))')" \
         "$(pinned_collection "$dir")" >"$dir/VERSION"
+    trap - EXIT
 }
 
 point() { # name, id: switch $app/<name> to a version in one rename
@@ -165,13 +168,28 @@ save_projects() { # the encrypted containers before an update: the way back for 
 
 # --- the Studio process: one plain user process in a session of its own ----------------------
 
-studio_pid() { # the recorded process, only if it is older than its PID file: PIDs are reused after a crash
+studio_pid() { # the Studio on this data directory. While it starts, it has no lock yet: then the recorded process
+    # counts, but only if it is older than its PID file, because PIDs are reused after a crash
     local pid age started
+    lock_holder && return
     [[ -s $runtime/pid ]] && pid=$(<"$runtime/pid") && [[ $pid =~ ^[0-9]+$ ]] || return 1
     age=$(($(date +%s) - $(stat -c %Y "$runtime/pid")))
     started=$(ps -o etimes= -p "$pid") && ((started >= age - 2)) && printf '%s\n' "$pid"
 }
 active() { studio_pid >/dev/null; }
+
+lock_holder() { # Studio keeps the lock file of its data directory open until it ends. The PID file is not enough: it
+    # goes with the runtime directory at the end of a login session, and its age is wrong after a standby
+    local entry pid
+    [[ -e $data/studio.lock ]] || return 1
+    for entry in /proc/[0-9]*/fd/*; do
+        [[ $entry -ef $data/studio.lock ]] || continue
+        pid=${entry#/proc/} && pid=${pid%%/*}
+        tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF vpsmith && printf '%s\n' "$pid" && return
+    done
+    return 1
+}
+link_lost() { [[ ! -s $runtime/access ]] && lock_holder >/dev/null && answers; } # it went with the runtime directory
 
 answers() { # Studio answers HTTP (403 without the access cookie); bash needs no extra client
     (
@@ -272,7 +290,9 @@ cmd_update() {
     before=${before#versions/}
     build_version # beside the running Studio
     if active; then running=1; fi
-    if ! "$bin" stop; then
+    # The installed version can be older and miss a running Studio, so this script stops it. Only an install from
+    # before 1.0.0 must stop its Studio itself.
+    if [[ $before == legacy ]] && ! "$bin" stop || ! stop_studio; then
         rm -rf "$app/versions/$id"
         die "update cancelled before switching; the installed version stays active. Start Studio, reseal the project, then update again."
     fi
@@ -329,6 +349,7 @@ cmd_start() {
     dir=$(readlink -f "$app/current")
     "$dir/venv/bin/python" -c 'import vpsmith.studio, waitress' 2>/dev/null ||
         die "the installed Studio in $dir does not run (for example after a Python change); reinstall it with deploy/vpsmith update from a checkout."
+    ! link_lost || die "Studio runs, but its access link was lost with an earlier login session. Run vpsmith restart: it seals the open project and gives a new link."
     active || studio_start "$dir"
     # The link appears only after Studio bound its port; another server on the port never counts.
     until [[ -s $runtime/access ]] && answers; do
@@ -357,7 +378,11 @@ cmd_status() {
     say "installed: $(version_of "$app/current")"
     if active; then
         say "running:   yes"
-        [[ -s $runtime/access ]] && say "url:       $studio_url$(<"$runtime/access")"
+        if [[ -s $runtime/access ]]; then
+            say "url:       $studio_url$(<"$runtime/access")"
+        elif link_lost; then
+            say "url:       lost with an earlier login session; vpsmith restart gives a new one"
+        fi
     else
         say "running:   no"
     fi

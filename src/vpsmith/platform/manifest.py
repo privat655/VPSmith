@@ -236,10 +236,20 @@ def _package_kind(raw: dict) -> str:
 
 def _check_manifest_fields(raw: dict, kind: str) -> None:
     allowed = COMMON_FIELDS | {"backup_artifact_paths"} | ({"platform"} if kind == "core" else {"core", "requires"})
-    reject_unexpected_fields(raw, allowed, "unexpected module.yaml fields", PackageError)
+    _reject_unknown_fields(raw, allowed, "unexpected module.yaml fields")
     missing = COMMON_FIELDS - set(raw)
     if missing:
         raise PackageError(f"missing module.yaml fields: {', '.join(sorted(missing))}")
+
+
+def _reject_unknown_fields(raw: dict, known: set[str], message: str) -> None:
+    """A field that this Studio does not know: a wrong name, or a package that was written for a newer Studio."""
+    try:
+        reject_unexpected_fields(raw, known, message, PackageError)
+    except PackageError as exc:
+        raise PackageError(
+            f"{exc}. Update Studio if the package needs a newer version, else correct the name."
+        ) from None
 
 
 def _parse_inputs(raw: object) -> tuple[InputSpec, ...]:
@@ -259,7 +269,7 @@ def _parse_inputs(raw: object) -> tuple[InputSpec, ...]:
 def _input_id(item: object) -> str:
     if not isinstance(item, dict):
         raise PackageError("each input must be an object")
-    reject_unexpected_fields(item, INPUT_FIELDS, "unexpected input fields", PackageError)
+    _reject_unknown_fields(item, INPUT_FIELDS, "unexpected input fields")
     if not {"id", "type"} <= set(item):
         raise PackageError("each input requires id and type")
     return _variable_id(item["id"], "input id")
@@ -348,7 +358,7 @@ def _parse_secrets(raw: object) -> tuple[SecretSpec, ...]:
 def _secret_id(item: object) -> str:
     if not isinstance(item, dict):
         raise PackageError("each secret must be an object")
-    reject_unexpected_fields(item, SECRET_FIELDS, "unexpected secret fields", PackageError)
+    _reject_unknown_fields(item, SECRET_FIELDS, "unexpected secret fields")
     if not {"id", "source"} <= set(item):
         raise PackageError("each secret requires id and source")
     return _variable_id(item["id"], "secret id")

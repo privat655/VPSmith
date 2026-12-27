@@ -435,6 +435,20 @@ class RestoreIntegrityTests(StudioTestBase):
                 self.failing = {failing}
                 self.assert_failed(self.send_confirmation(self.plan(artifact)), reached)
 
+    def test_a_restore_that_only_fails_its_check_is_partial_and_counts_as_restored(self):
+        artifact, _ = self.snapshot()
+        self.failing = {"validate.yml"}
+        response = self.send_confirmation(self.plan(artifact))
+        self.assert_failed(response, "only the check failed")
+        page = self.client.get(f"{response.location}/result").get_data(as_text=True)
+        self.assertIn("sind zurück, die Prüfung danach schlug aber fehl", page)
+        self.assertIn("/target/restore-app/validate", page)  # the next step is the check, not a further restore
+        self.assertEqual(read_history(self.project)[-1]["status"], "partial")
+        # A rebuild on a new server must take this data, not the state that the restore replaced.
+        manager = BackupManager(self.project, AnsibleTarget("203.0.113.1", "vpsmith"), backups=self.backups)
+        restored = {entry.name: entry.restored_at for entry in manager.snapshots()}
+        self.assertIsNotNone(restored[artifact.name])
+
     def test_direct_restore_checks_dependencies_before_stop(self):
         artifact, _ = self.snapshot(requires=("helper-app",))
         resolver = lambda identifier, version, tag: materialize_release(

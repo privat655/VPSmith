@@ -5,7 +5,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .ansible import AnsibleError, AnsibleTarget, PlaybookContext, run_automation
-from .backup import DEFAULT_TOOLS, BackupError, BackupStore, BackupTools, SnapshotInfo, SnapshotUnhealthy
+from .backup import (
+    DEFAULT_TOOLS,
+    BackupError,
+    BackupStore,
+    BackupTools,
+    RestoredUnhealthy,
+    SnapshotInfo,
+    SnapshotUnhealthy,
+)
 from .lifecycle import ApplicationLifecycle, LifecycleError
 from .manifest import ModulePackage, PackageError, load_package, resolve_inputs
 from .model import PackageRef, State
@@ -230,7 +238,7 @@ class BackupManager(BackupStore):
             raise BackupError(f"The install during the restore of {package.id} failed: {state}; restore again.{saved}")
         self._note(step("check"))
         if not self._operate(package, "validate", inputs):
-            raise BackupError(
+            raise RestoredUnhealthy(
                 f"The check after the restore of {package.id} failed: the data and version {package.version} are "
                 f"restored, only the check failed.{saved}"
             )

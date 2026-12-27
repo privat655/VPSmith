@@ -7,7 +7,7 @@ from pathlib import Path
 from flask import Blueprint, Response, abort, current_app, redirect, render_template, request, send_file
 
 from vpsmith.platform import workflows
-from vpsmith.platform.backup import RETENTION, BackupError, SnapshotUnhealthy
+from vpsmith.platform.backup import RETENTION, BackupError, RestoredUnhealthy, SnapshotUnhealthy
 from vpsmith.platform.containers import ContainerError
 from vpsmith.platform.gitsync import GitRepo, GitSyncError, diff_refs
 from vpsmith.platform.history import read_history
@@ -278,9 +278,13 @@ def internal_restore_confirm():
 
     def task(emit):
         backups = ws.backups(emit)
-        backups.restore(
-            artifact, expected_package_id=package.id, expected_scope=payload["scope"], save_current=save_current
-        )
+        scope = payload["scope"]
+        try:
+            backups.restore(artifact, expected_package_id=package.id, expected_scope=scope, save_current=save_current)
+        except RestoredUnhealthy as exc:  # the data is back: a further restore does not help, a new check can
+            backups.mark_restored(artifact)
+            emit(f"vpsmith: {exc}\n")
+            return Outcome("failed", package_id=package.id, error=str(exc), partial=True, snapshot=save_current)
         backups.mark_restored(artifact)
         return Outcome("success", package_id=package.id, snapshot=save_current)
 

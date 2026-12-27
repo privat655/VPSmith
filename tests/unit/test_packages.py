@@ -60,6 +60,15 @@ class LoadPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(PackageError, "requires"):
                 load_package(root / "core-test")
 
+    def test_an_unknown_field_can_mean_that_the_package_needs_a_newer_studio(self):
+        item = CORE_MANIFEST["inputs"][0]
+        secret = CORE_MANIFEST["secrets"][0]
+        for change in ({"future": 1}, {"inputs": [{**item, "future": 1}]}, {"secrets": [{**secret, "future": 1}]}):
+            with self.subTest(change), tempfile.TemporaryDirectory() as tmp:
+                package = write_package(Path(tmp), {**CORE_MANIFEST, **change})
+                with self.assertRaisesRegex(PackageError, r"fields: future\. Update Studio if the package needs"):
+                    load_package(package)
+
     def test_app_requires_remove_and_forbids_cloud_init(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

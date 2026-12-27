@@ -12,6 +12,7 @@ from support import fake_age_tools
 
 from vpsmith.platform.containers import ContainerError, ContainerStore
 from vpsmith.platform.gitsync import GitRepo, commit_changes, initialize_repository, local_status
+from vpsmith.platform.history import HistoryEntry, mark_running, read_history
 
 PASSWORD = "correct horse battery staple"
 
@@ -81,6 +82,16 @@ class ContainerStoreTests(unittest.TestCase):
         later = ContainerStore(self.data)  # a later Studio sees the workspace unsealed
         later.recover("alpha", PASSWORD)
         self.assertFalse(any(path.exists() for path in paths))
+
+    def test_recovery_records_the_operation_that_studio_did_not_finish(self):
+        project = self.store.create("alpha", PASSWORD)
+        entry = HistoryEntry("a", "restore", "app-y", "1.0.0", "running", None, "logs/a.log")
+        mark_running(project.path, entry)
+        recovered = ContainerStore(self.data).recover("alpha", PASSWORD)  # a later Studio sees the workspace unsealed
+        self.assertEqual(
+            [(item["operation"], item["status"]) for item in read_history(recovered.path)],
+            [("restore", "failed"), ("validate", "failed")],
+        )
 
     def test_a_close_cut_short_never_leaves_a_partial_workspace_to_reseal(self):
         project = self.store.create("alpha", PASSWORD)

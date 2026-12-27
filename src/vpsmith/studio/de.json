@@ -83,6 +83,7 @@
  "Saved locally. GitHub has newer commits; the push waits until you put your commits on top of them or take the GitHub state.": "Lokal gespeichert. Auf GitHub liegen neuere Commits. Der Push wartet, bis du deine Commits darauf setzt oder den GitHub-Stand übernimmst.",
  "Server not reachable. Check the address, the SSH port and the firewall at the provider.": "Server nicht erreichbar. Prüfe die Adresse, den SSH-Port und die Firewall beim Anbieter.",
  "Studio could not encrypt the project afterwards. The working copy stays and Studio encrypts it at the next save or stop.": "Studio konnte das Projekt danach nicht verschlüsseln. Die Arbeitskopie bleibt, und Studio verschlüsselt sie beim nächsten Speichern oder Beenden.",
+ "Studio ended during this operation. The server can be partly changed and the service can be stopped.": "Studio wurde während dieses Vorgangs beendet. Der Server kann teilweise geändert und der Dienst gestoppt sein.",
  "Studio had an internal error. The Studio log has the details.": "In Studio ist ein Fehler aufgetreten. Einzelheiten stehen im Studio-Protokoll.",
  "Studio is shutting down": "Studio wird gerade beendet.",
  "Studio-managed versions must use MAJOR.MINOR.PATCH": "Versionen haben die Form 1.2.3.",

@@ -24,6 +24,7 @@ from typing import BinaryIO
 
 from .files import replace_durably
 from .gitsync import GitRepo, GitSyncError, discard_release_leftovers, github_url
+from .history import close_interrupted
 from .migrations import FormatError, migrate_project
 from .model import State
 from .state import StateError, load_state, save_state
@@ -217,6 +218,7 @@ class ContainerStore:
         backups = self.backups_root / workspace.name
         self.backups_root.mkdir(mode=0o700, exist_ok=True)
         backups.mkdir(mode=0o700, exist_ok=True)
+        close_interrupted(workspace)  # of a Studio that died during an operation
         return OpenContainer(workspace.name, workspace, uuid.uuid4().hex, backups, migrated_from)
 
     def persist(self, expected: OpenContainer | None = None) -> Path:

@@ -6,6 +6,7 @@ so no network and no station tool is needed. The real lifecycle is a manual stat
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -42,14 +43,15 @@ exec /usr/bin/python3 "$@"
 VENV_TOOL = """#!/bin/sh
 echo "$(basename "$0") $*" >> "$STUB_LOG"
 case "$1" in
-  -m) [ "$2" != vpsmith ] || exec "$STUB_STUDIO" ;;
+  -m) [ "$2" != vpsmith ] || exec "$STUB_STUDIO" "$@" ;;
   -c) case "$2" in *importlib*) echo 2.20.10 ;; esac ;;
   collection) case "$*" in *"$(cat "$STUB_STATE/galaxy-down" 2>/dev/null || echo galaxy-is-up)"*) exit 1 ;; esac ;;
 esac
 exit 0
 """
 STUDIO = """#!/usr/bin/env python3
-import os, signal, socket, sys
+import fcntl, os, signal, socket, sys
+lock = open(os.path.join(os.environ["VPSMITH_DATA_DIR"], "studio.lock"), "a"); fcntl.flock(lock, fcntl.LOCK_EX)
 sock = socket.socket(); sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 sock.bind(("127.0.0.1", int(os.environ["VPSMITH_PORT"]))); sock.listen(4)
 open(os.environ["VPSMITH_ACCESS_FILE"], "w").write("/?access=n\\n")
@@ -198,6 +200,12 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_script("install")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not available from Ansible Galaxy or GitHub", result.stderr)
+        self.assertEqual(list((self.app / "versions").iterdir()), [])  # the half version is gone
+        (self.state / "galaxy-down").unlink()
+        first = self.install()
+        (self.state / "galaxy-down").write_text("collection install")
+        self.assert_cancelled(self.run_script("update"), "is not available", first)
+        self.assertEqual(list((self.app / "versions").iterdir()), [first])
 
     def test_install_refuses_foreign_files(self):
         self.launcher.parent.mkdir(parents=True)
@@ -398,6 +406,40 @@ class DeployScriptTests(unittest.TestCase):
         os.utime(runtime / "pid", (time.time() - 60,) * 2)
         self.assertIn("running:   no", self.installed("status").stdout)
         self.assertEqual(self.installed("stop").returncode, 0)
+        self.assertIsNone(foreign.poll(), "stop signalled a process that is not Studio")
+
+    def test_a_running_studio_is_found_without_its_pid_file_and_after_a_standby(self):
+        first = self.install()
+        runtime = self.home.parent / "run" / "vpsmith"
+        # A standby that stops the clock of the processes makes the PID file older than its process. The end of a
+        # login session removes the runtime directory. A different session can have no runtime directory at all.
+        cases = {
+            "standby": lambda: (os.utime(runtime / "pid", (time.time() - 3600,) * 2), {})[1],
+            "runtime directory removed": lambda: (shutil.rmtree(runtime), {})[1],
+            "other session": lambda: {"XDG_RUNTIME_DIR": ""},
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.installed_ok("start")
+                env = change()
+                self.assertIn("running:   yes", self.installed("status", env=env).stdout)
+                if name != "standby":  # the link is gone: say so instead of naming the port as taken
+                    self.assert_refused(self.installed("start", env=env), "vpsmith restart")
+                self.assertIn("Stopping Studio", self.installed_ok("stop", env=env).stdout)
+                self.assertIn("running:   no", self.installed("status").stdout)
+        self.installed_ok("start")
+        shutil.rmtree(runtime)
+        self.assertIn("Stopping Studio", self.update().stdout)
+        self.assertNotEqual(self.current(), first)
+        self.assertIn("running:   yes", self.installed("status").stdout)
+
+    def test_a_foreign_process_with_the_lock_file_open_is_never_stopped(self):
+        self.install()
+        foreign = subprocess.Popen(["sleep", "30"], stdin=(self.data / "studio.lock").open("w"))
+        self.addCleanup(foreign.wait)
+        self.addCleanup(foreign.kill)
+        self.assertIn("running:   no", self.installed("status").stdout)
+        self.installed_ok("stop")
         self.assertIsNone(foreign.poll(), "stop signalled a process that is not Studio")
 
     def test_without_a_user_runtime_directory_the_link_stays_in_private_state(self):

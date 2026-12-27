@@ -5,7 +5,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vpsmith.platform.history import LAST_ENTRY_WINDOW, last_entry, read_history, record_action, runs
+from vpsmith.platform.history import (
+    INTERRUPTED,
+    LAST_ENTRY_WINDOW,
+    HistoryEntry,
+    append_history,
+    clear_running,
+    close_interrupted,
+    last_entry,
+    mark_running,
+    read_history,
+    record_action,
+    runs,
+)
 
 
 def entry(operation, started=None, package_id="app-y"):
@@ -45,6 +57,61 @@ class RunTests(unittest.TestCase):
     def test_a_run_with_steps_is_never_taken_by_a_later_one(self):
         entries = [entry("validate", "10:00:01"), entry("apply", "10:00:00"), entry("restore", "09:59:59")]
         self.assertEqual(shape(runs(entries)), [("apply", ["validate"]), ("restore", [])])
+
+
+class InterruptedTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def running(self, operation, package_id="app-y"):
+        log = "logs/a.log"
+        entry = HistoryEntry("a", operation, package_id, "1.0.0", "running", None, log, started_at=self.at("10:00:00"))
+        mark_running(self.data, entry)
+
+    def step(self, operation, started, package_id="app-y"):
+        log = "logs/b.log"
+        append_history(
+            self.data,
+            HistoryEntry("b", operation, package_id, "1.0.0", "success", 0, log, started_at=self.at(started)),
+        )
+
+    def at(self, time):
+        return f"2026-10-28T{time}+00:00"
+
+    def closed(self):
+        before = len(read_history(self.data))
+        close_interrupted(self.data)
+        return [
+            (entry["operation"], entry["package_id"], entry["status"]) for entry in read_history(self.data)[before:]
+        ]
+
+    def test_the_operation_of_a_dead_studio_fails_with_the_check_of_its_package(self):
+        self.step("validate", "09:00:00")
+        self.running("restore")
+        self.step("stop", "10:00:01")
+        self.assertEqual(self.closed(), [("restore", "app-y", "failed"), ("validate", "app-y", "failed")])
+        self.assertEqual(last_entry(self.data)["error"], INTERRUPTED)
+        self.assertEqual(self.closed(), [])  # once
+
+    def test_of_all_packages_only_a_stopped_one_needs_a_new_check(self):
+        self.running("snapshot-all", "project")
+        for package_id in ("app-x", "app-y"):
+            self.step("stop", "10:00:01", package_id)
+        self.step("start", "10:00:02", "app-x")
+        self.assertEqual(self.closed(), [("snapshot-all", "project", "failed"), ("validate", "app-y", "failed")])
+
+    def test_reading_or_a_finished_operation_leaves_the_last_check_alone(self):
+        self.running("logs")
+        self.assertEqual(self.closed(), [("logs", "app-y", "failed")])
+        self.running("restore")
+        clear_running(self.data)
+        self.assertEqual(self.closed(), [])
+
+    def test_a_marker_that_was_cut_short_is_dropped(self):
+        self.running("restore")
+        (self.data / "history/running.json").write_text("{")
+        self.assertEqual(self.closed(), [])
+        self.assertFalse((self.data / "history/running.json").exists())
 
 
 class ActionTests(unittest.TestCase):
