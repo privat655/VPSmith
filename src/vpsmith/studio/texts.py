@@ -205,6 +205,11 @@ def operation_title(operation: str | None, names: dict, state: int = RUNNING) ->
     return _((titles if state < len(titles) else OTHER_TITLES)[state], **names)
 
 
+def live_title(operation) -> str:
+    """The title of a running operation, in the language of the reader."""
+    return operation_title(operation.kind, {"package": operation.shown.package, "version": operation.shown.version})
+
+
 def step_label(name: str, version: str = "") -> str:
     return _(STEPS.get(name, name), version=version)
 

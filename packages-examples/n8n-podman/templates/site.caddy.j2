@@ -6,8 +6,9 @@ https://{{ hostname }} {
     tls internal
 {% endif %}
 {% if public_paths %}
-    # Only these exact webhook paths skip the login.
-    @webhook path {{ public_paths | join(' ') }}
+    # Only these exact webhook paths skip the login. A "path" matcher compares the cleaned path but forwards the
+    # path as sent, so /rest/x/..%2f..%2fwebhook%2f... would reach other parts of n8n without the login.
+    @webhook expression `{http.request.orig_uri.path} in {{ public_paths | to_json }}`
     handle @webhook {
         reverse_proxy n8n-podman:5678 {
             header_up Cookie "(authelia_session[A-Za-z0-9_]*)=[^;]+" "$1=_"

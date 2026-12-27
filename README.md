@@ -9,7 +9,7 @@ VPSmith Studio keeps one encrypted project per server. Changes to packages are s
 Install Studio on your computer with **Ubuntu 26.04 LTS (amd64)**. You need Git, internet access and a normal user account with `sudo`.
 
 ```sh
-git clone --branch v1.5.0 https://github.com/privat655/VPSmith.git
+git clone --branch v1.5.1 https://github.com/privat655/VPSmith.git
 cd VPSmith
 bash deploy/vpsmith install
 ~/.local/bin/vpsmith start

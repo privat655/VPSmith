@@ -1,3 +1,4 @@
+import json
 import re
 import time
 import uuid
@@ -150,6 +151,10 @@ class _Record:
 
 # Ansible writes this line before the failure line of a task. It never has the result, thus no hidden value.
 TASK_ERROR = re.compile(r"\[ERROR\]: Task failed: (?:(?:Action|Module) failed: )?(.+)")
+TASK_NAME = re.compile(r"(?:TASK|RUNNING HANDLER) \[(.+)\] \*+")
+FAILURE_RESULT = re.compile(r"(?:fatal|failed): .*?=> (\{.*\})")
+# These messages do not tell what failed: a task that fails only by `failed_when` has none.
+SILENT_MESSAGES = ("", "non-zero return code")
 
 
 @dataclass(slots=True)
@@ -171,6 +176,7 @@ class _Output:
     # The message of the failed task. The failure line has none when `no_log` hides the result, and an `assert`
     # prints its result over more than one line.
     failure_message: str | None = None
+    task: str = ""
 
     def emit(self, raw: str) -> None:
         if self.withheld:
@@ -188,11 +194,25 @@ class _Output:
             self.callback(shown)
 
     def _note_failure(self, line: str) -> None:
-        if message := TASK_ERROR.match(line):
+        if name := TASK_NAME.fullmatch(line):
+            self.task = name[1]
+        elif message := TASK_ERROR.match(line):
             self.failure_message = message[1]
         elif line.startswith(("fatal:", "failed:")):
             hidden = line.endswith("=> {") or '"censored":' in line
             self.failure_line = self.failure_message if hidden and self.failure_message else line
+            self._name_silent_failure()
+
+    def _name_silent_failure(self) -> None:
+        """If the failure line has no message, take the name of its task and the last line of its command."""
+        found = FAILURE_RESULT.fullmatch(self.failure_line)
+        try:
+            result = json.loads(found[1]) if found else {}
+        except ValueError:
+            return
+        if self.task and result.get("msg") in SILENT_MESSAGES:
+            output = str(result.get("stderr") or result.get("stdout") or "").strip().splitlines()
+            self.failure_line = f"{self.task}: {output[-1]}" if output else self.task
 
     def status(self, returncode: int) -> str:
         return "success" if returncode == 0 and not self.leaked else "failed"

@@ -107,7 +107,7 @@ def test_n8n_isolates_postgres_and_exposes_only_listed_webhook_paths():
     assert "forward_auth authelia:9091" in text
     assert "N8N_ENCRYPTION_KEY_FILE=/run/secrets/n8n_encryption_key" in text
     assert "/webhook/*" not in text and "/webhook-test/*" not in text
-    assert "@webhook path {{ public_paths | join(' ') }}" in text
+    assert "@webhook expression `{http.request.orig_uri.path} in {{ public_paths | to_json }}`" in text
     webhook = next(item for item in reference_packages()[0].inputs if item.id == "public_webhook_paths")
     assert (webhook.type, webhook.default) == ("string", "")
 

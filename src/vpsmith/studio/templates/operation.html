@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% set active_area, live = operation.shown.area, True %}
-{% block title %}{{ operation.title }}{% endblock %}
+{% block title %}{{ live_title(operation) }}{% endblock %}
 {% block content %}
-  <h1>{{ operation.title }}</h1>
+  <h1>{{ live_title(operation) }}</h1>
   <p class="state hot"><span id="elapsed"></span> · {{ _("Du kannst diese Seite schließen.") }}</p>
   {% if operation.shown.steps %}
     <ol class="steps live" id="steps">{% for name in operation.shown.steps %}<li data-step="{{ name }}"><span>{{ step_label(name, operation.shown.version) }}</span>{% if step_hint(name) %}<small>{{ step_hint(name) }}</small>{% endif %}</li>{% endfor %}</ol>

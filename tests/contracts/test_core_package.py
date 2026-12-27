@@ -288,7 +288,7 @@ class CorePackageContractTests(unittest.TestCase):
         self.assertNotIn("--password", apply_text)
         for step in (
             "script",
-            "podman run --rm --interactive --tty",
+            "podman run --rm --log-driver none --interactive --tty",  # the terminal echoes the password
             "{{ authelia_image }} authelia crypto hash validate",
             "The password matches the digest.",
             "{{ authelia_image }} authelia crypto hash generate argon2 --no-confirm",

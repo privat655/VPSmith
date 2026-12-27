@@ -33,7 +33,7 @@ from .common import FormError, form_page, form_rejected
 from .guards import RequestGuard, deny_framing, lock_views, studio_hosts
 from .i18n import _, local_time, plural, size, translated, when
 from .shell import shell_context
-from .texts import op_label, status_label, step_hint, step_label
+from .texts import live_title, op_label, status_label, step_hint, step_label
 
 PLATFORM_ERRORS = (
     (SecretsError, 400, "secret operation failed"),
@@ -142,7 +142,7 @@ def _register_pages(app: Flask) -> None:
     app.register_blueprint(target_bp)
     app.register_blueprint(packages_bp)
     app.register_blueprint(backup_bp)
-    app.jinja_env.globals.update(_=_, plural=plural, step_label=step_label, step_hint=step_hint)
+    app.jinja_env.globals.update(_=_, plural=plural, step_label=step_label, step_hint=step_hint, live_title=live_title)
     app.jinja_env.filters.update(
         op_label=op_label, status_label=status_label, translated=translated, local_time=local_time, when=when, size=size
     )

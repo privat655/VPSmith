@@ -14,7 +14,7 @@ class OperationStreamError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Shown:
-    """What the pages show about an operation besides its title."""
+    """What the pages show about an operation besides its kind."""
 
     steps: tuple[str, ...] = ()  # the names of the steps, in order (`tools.step`)
     package: str = ""  # the display name of its package
@@ -29,7 +29,7 @@ NOTHING_SHOWN = Shown()
 @dataclass(slots=True)
 class StreamingOperation:
     id: str
-    title: str
+    kind: str  # its name in the history, such as "apply"
     session_id: str
     shown: Shown = NOTHING_SHOWN
     output: OutputBuffer = field(default_factory=OutputBuffer)
@@ -87,10 +87,10 @@ class OperationRegistry:
         self._lock = threading.Lock()  # guards the operation table
         self._target = threading.Lock()  # held for the whole lifetime of one target operation
 
-    def start(self, title: str, task, *, session_id: str, shown: Shown = NOTHING_SHOWN) -> StreamingOperation:
+    def start(self, kind: str, task, *, session_id: str, shown: Shown = NOTHING_SHOWN) -> StreamingOperation:
         if not self._target.acquire(blocking=False):
             raise OperationStreamError("another target operation is already running")
-        operation = StreamingOperation(uuid.uuid4().hex, title, session_id, shown, task=task)
+        operation = StreamingOperation(uuid.uuid4().hex, kind, session_id, shown, task=task)
         try:
             with self._lock:
                 completed = [key for key, item in self._operations.items() if item.status not in {"pending", "running"}]

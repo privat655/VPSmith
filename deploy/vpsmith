@@ -90,6 +90,18 @@ in_version() { # dir, tool, args: run a tool of that version with its own Ansibl
     ANSIBLE_HOME=$dir/ansible ANSIBLE_COLLECTIONS_PATH=$dir/collections "$dir/venv/bin/$tool" "$@"
 }
 
+install_collection() { # dir: the pinned collection. Ansible Galaxy has outages; GitHub has the same release as a tag.
+    local dir=$1 pin
+    pin=$(pinned_collection "$dir")
+    in_version "$dir" ansible-galaxy collection install --no-deps -r "$dir/requirements.yml" -p "$dir/collections" >/dev/null && return
+    say "Ansible Galaxy did not deliver community.general $pin; taking it from GitHub ..."
+    in_version "$dir" ansible-galaxy collection install --no-deps -p "$dir/collections" \
+        "git+https://github.com/ansible-collections/community.general.git,$pin" >/dev/null ||
+        die "community.general $pin is not available from Ansible Galaxy or GitHub; try again later."
+}
+
+pinned_collection() { sed -n 's/^ *version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$1/requirements.yml"; } # dir
+
 build_version() { # sets id; venvs and editable installs keep absolute paths, so each version is built in place
     install -d -m 0700 "$app/versions"
     local dir tool
@@ -100,7 +112,7 @@ build_version() { # sets id; venvs and editable installs keep absolute paths, so
         packages-examples deploy/vpsmith | tar -C "$dir" -xf -
     python3 -m venv "$dir/venv"
     "$dir/venv/bin/pip" install -q --disable-pip-version-check -c "$dir/constraints.txt" -e "$dir[station]"
-    in_version "$dir" ansible-galaxy collection install --no-deps -r "$dir/requirements.yml" -p "$dir/collections" >/dev/null
+    install_collection "$dir"
     for tool in $tools; do
         PATH=$dir/venv/bin:$PATH command -v "$tool" >/dev/null || die "the new version lacks $tool."
     done
@@ -109,7 +121,7 @@ build_version() { # sets id; venvs and editable installs keep absolute paths, so
         die "self-check of $dir failed."
     printf '%s (ansible-core %s, community.general %s)\n' "$version" \
         "$("$dir/venv/bin/python" -c 'import importlib.metadata as m; print(m.version("ansible-core"))')" \
-        "$(sed -n 's/^ *version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$dir/requirements.yml")" >"$dir/VERSION"
+        "$(pinned_collection "$dir")" >"$dir/VERSION"
 }
 
 point() { # name, id: switch $app/<name> to a version in one rename

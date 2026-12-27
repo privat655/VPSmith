@@ -30,7 +30,7 @@
     </header>
     <main class="{% block width %}{% endblock %}">
       {% if running_operation and not live %}
-        <p class="band hot" role="status"><span>{{ running_operation.title }}</span><a href="/operations/{{ running_operation.id }}">{{ _("Ansehen") }}</a></p>
+        <p class="band hot" role="status"><span>{{ live_title(running_operation) }}</span><a href="/operations/{{ running_operation.id }}">{{ _("Ansehen") }}</a></p>
       {% elif last_failure and not live and not (active_area == "overview" and last_failure.operation in ("apply", "validate")) %}
         <p class="band bad"><span>{{ _("Zuletzt {status}: {operation}", status=last_failure.status|status_label, operation=last_failure.operation|op_label) }}{% if last_failure.package_id != "project" %}, {{ last_failure.package_id }}{% endif %}</span><a href="/logs/{{ last_failure.operation_id }}">{{ _("Protokoll") }}</a></p>
       {% endif %}

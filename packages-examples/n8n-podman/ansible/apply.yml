@@ -20,7 +20,7 @@
           - timezone is string
           - timezone is match('^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\\Z')
           - tls_mode in ['public', 'internal']
-          - public_paths | reject('match', '^/webhook(?:-test|-waiting)?/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*\\Z') | list == []
+          - public_paths | reject('match', '^/webhook(?:-test|-waiting)?/(?!\\.{1,2}(?:/|\\Z))[A-Za-z0-9._~-]+(?:/(?!\\.{1,2}(?:/|\\Z))[A-Za-z0-9._~-]+)*\\Z') | list == []
         fail_msg: invalid n8n input; public webhook paths must be exact /webhook/... paths without wildcards
 
     - name: Build the package-local secret namespace

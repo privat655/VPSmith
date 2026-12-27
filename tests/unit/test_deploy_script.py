@@ -44,6 +44,7 @@ echo "$(basename "$0") $*" >> "$STUB_LOG"
 case "$1" in
   -m) [ "$2" != vpsmith ] || exec "$STUB_STUDIO" ;;
   -c) case "$2" in *importlib*) echo 2.20.10 ;; esac ;;
+  collection) case "$*" in *"$(cat "$STUB_STATE/galaxy-down" 2>/dev/null || echo galaxy-is-up)"*) exit 1 ;; esac ;;
 esac
 exit 0
 """
@@ -184,6 +185,19 @@ class DeployScriptTests(unittest.TestCase):
         again = self.run_script("install")
         self.assertIn("already installed", again.stdout)
         self.assertIn(f"installed: {VERSION}", self.run_script("status").stdout)
+
+    def test_install_takes_the_collection_from_github_when_galaxy_is_down(self):
+        (self.state / "galaxy-down").write_text("requirements.yml")
+        result = self.run_script("install")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ansible Galaxy did not deliver community.general 13.5.0", result.stdout)
+        self.assertIn("git+https://github.com/ansible-collections/community.general.git,13.5.0", self.calls.read_text())
+
+    def test_install_names_the_missing_collection_when_both_sources_are_down(self):
+        (self.state / "galaxy-down").write_text("collection install")
+        result = self.run_script("install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not available from Ansible Galaxy or GitHub", result.stderr)
 
     def test_install_refuses_foreign_files(self):
         self.launcher.parent.mkdir(parents=True)

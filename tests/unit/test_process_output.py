@@ -265,11 +265,32 @@ def test_stream_stops_a_reader_that_leaves_early_and_reports_failed_commands():
 )
 def test_runner_shows_the_message_of_a_failed_task_when_the_failure_line_has_none(tmp_path, failure):
     lines = "[ERROR]: Task failed: Action failed: set a longer password\n" + failure + "PLAY RECAP ****\n"
+    assert _validate_with_output(tmp_path, lines) == "set a longer password"
 
+
+@pytest.mark.parametrize(
+    ("task", "result", "shown"),
+    [
+        ("TASK [Check the login] ***", '"msg": "", "rc": 0, "stderr": "", "stdout": "200"', "Check the login: 200"),
+        ("TASK [Check the login] ***", '"msg": "", "rc": 1, "stderr": "", "stdout": ""', "Check the login"),
+        (
+            "RUNNING HANDLER [Pull the image] ***",
+            '"msg": "non-zero return code", "rc": 125, "stderr": "Trying ...\\nmanifest unknown", "stdout": ""',
+            "Pull the image: manifest unknown",
+        ),
+    ],
+)
+def test_runner_names_the_task_when_its_failure_has_no_message(tmp_path, task, result, shown):
+    failure = f'failed: [managed] (item=x) => {{"changed": false, {result}}}\n'
+    lines = f"{task}\n[ERROR]: Task failed: Action failed.\n{failure}PLAY RECAP ****\n"
+    assert _validate_with_output(tmp_path, lines) == shown
+
+
+def _validate_with_output(tmp_path, lines):
     def execute(argv, *, output_callback, **kwargs):
         return run(
             [sys.executable, "-c", f"import sys; sys.stdout.write({lines!r}); sys.exit(2)"],
             output_callback=output_callback,
         )
 
-    assert validate_with_secret(tmp_path, "synthetic-private-value", execute).error == "set a longer password"
+    return validate_with_secret(tmp_path, "synthetic-private-value", execute).error

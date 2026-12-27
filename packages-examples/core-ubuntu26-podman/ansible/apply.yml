@@ -411,7 +411,7 @@
           - --return
           - --flush
           - --command
-          - "podman run --rm --interactive --tty {{ authelia_image }} authelia crypto hash validate -- '{{ authelia_admin_password_digest }}'"
+          - "podman run --rm --log-driver none --interactive --tty {{ authelia_image }} authelia crypto hash validate -- '{{ authelia_admin_password_digest }}'"
           - /dev/null
         stdin: "{{ vpsmith_secrets.authelia_admin_password }}\n"
         stdin_add_newline: false
@@ -432,7 +432,7 @@
           - --return
           - --flush
           - --command
-          - "podman run --rm --interactive --tty {{ authelia_image }} authelia crypto hash generate argon2 --no-confirm"
+          - "podman run --rm --log-driver none --interactive --tty {{ authelia_image }} authelia crypto hash generate argon2 --no-confirm"
           - /dev/null
         stdin: "{{ vpsmith_secrets.authelia_admin_password }}\n"
         stdin_add_newline: false

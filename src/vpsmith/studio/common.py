@@ -25,7 +25,7 @@ from vpsmith.platform.workflows import Outcome, WorkflowFailure
 from vpsmith.platform.workspace import Workspace
 
 from .i18n import _, translated
-from .texts import AREAS, operation_title
+from .texts import AREAS
 
 # Platform errors whose message is safe and useful to show in a failed operation.
 REPORTED_ERRORS = (AnsibleError, BackupError, Cancelled, GitSyncError, LifecycleError, RunnerError, OutputError)
@@ -204,8 +204,7 @@ def start_stream(operation: str, task, *, package: ModulePackage | None = None, 
         shown = replace(shown, area=AREAS.get(operation, "packages"))
         if package:
             shown = replace(shown, package=package.display_name, version=package.version)
-        title = operation_title(operation, {"package": shown.package, "version": shown.version})
-        stream = operation_registry().start(title, wrapped, session_id=opened.session_id, shown=shown)
+        stream = operation_registry().start(operation, wrapped, session_id=opened.session_id, shown=shown)
     except OperationStreamError as exc:
         abort(409, str(exc))
     return redirect(f"/operations/{stream.id}", code=303)

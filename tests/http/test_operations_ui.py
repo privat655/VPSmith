@@ -56,6 +56,17 @@ class OperationResultTests(StudioTestBase):
         finish_operation(self.registry, operation.id, result, status=status)
         return self.client.get(f"/operations/{operation.id}/result").get_data(as_text=True)
 
+    def test_the_title_of_a_running_operation_follows_the_language_of_the_reader(self):
+        done = threading.Event()
+        session_id = self.app.config["VPSMITH_CONTAINERS"].current.session_id
+        self.registry.start("validate-all", lambda emit, _id: done.wait(10), session_id=session_id)
+        try:
+            for language, title in (("de", "Alle Packages werden geprüft"), ("en", "Checking all packages")):
+                page = self.client.get("/packages", headers={"Accept-Language": language}).get_data(as_text=True)
+                self.assertIn(title, page)
+        finally:
+            done.set()
+
     def test_result_page_renders_success_with_links(self):
         page = self.result_page(outcome(operation="validate", exit_code=0, snapshot=True))
         self.assert_contains(
