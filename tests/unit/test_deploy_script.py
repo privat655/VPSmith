@@ -63,7 +63,7 @@ while True:
     conn.sendall(b"HTTP/1.0 403 Forbidden\\r\\n\\r\\n"); conn.close()
 """
 STATION_TOOLS = ("dpkg-query", "dpkg", "sudo", "xdg-open", "git", "gh", "age", "age-keygen", "ssh", "ssh-keygen")
-STATION_TOOLS += ("script", "zstd")
+STATION_TOOLS += ("script", "zstd", "restic", "rclone")
 
 
 def free_port() -> int:

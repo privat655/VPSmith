@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check with context %}
+{% block title %}{{ _("Gefundene Projekte") }}{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block content %}
+  <h1>{{ _("Gefundene Projekte") }}</h1>
+  <p class="aside">{{ storage.name }}, {{ _("Bucket {bucket}", bucket=storage.bucket) }}</p>
+  {% if error %}<p class="form-alert" role="alert">{{ error }}</p>{% endif %}
+  {% for project, stamp in found %}
+    <form class="line project" method="post" action="/projects/external/open">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="project" value="{{ project }}">
+      <span><strong>{{ project }}</strong><small class="aside">{{ _("Stand {time}", time=stamp|local_time) }}</small></span>
+      <input type="password" name="password" aria-label="{{ _('Projekt-Passwort für {name}', name=project) }}" placeholder="{{ _('Projekt-Passwort') }}" required maxlength="1024" autocomplete="current-password"><button class="{{ 'main' if found|length == 1 }}">{{ _("Holen und öffnen") }}</button>
+      {% if project in existing %}{{ check('replace', _("Vorhandenes Projekt mit diesem Namen ersetzen. Die alte Projektdatei bleibt im Ordner replaced."), required=True) }}{% endif %}
+    </form>
+  {% endfor %}
+  <div class="actions"><a class="text" href="/">{{ _("Zurück") }}</a></div>
+{% endblock %}

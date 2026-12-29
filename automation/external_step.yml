@@ -1,0 +1,22 @@
+---
+# The access goes through stdin into the environment of the one process that needs it: never into a file, a command
+# line or the log. `no_log` hides the errors too, thus the next task shows them.
+- name: "{{ vpsmith_step.label }}"
+  ansible.builtin.command:
+    argv: "{{ ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit=vpsmith-external',
+      '--setenv=RESTIC_REPOSITORY=' + vpsmith_external_repository, '--setenv=RESTIC_CACHE_DIR=/var/cache/vpsmith-restic',
+      'sh', '-c', vpsmith_external_shell, 'sh'] + vpsmith_step.argv }}"
+    stdin: "{{ vpsmith_external_key_id }}\n{{ vpsmith_external_key }}\n{{ vpsmith_external_password }}"
+  vars:
+    vpsmith_external_shell: >-
+      IFS= read -r AWS_ACCESS_KEY_ID; IFS= read -r AWS_SECRET_ACCESS_KEY; IFS= read -r RESTIC_PASSWORD;
+      export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD; exec "$@" </dev/null
+  no_log: true
+  changed_when: true
+  failed_when: false
+  register: vpsmith_external_result
+
+- name: "{{ vpsmith_step.label }}: result"
+  when: vpsmith_external_result.rc not in vpsmith_step.ok
+  ansible.builtin.fail:
+    msg: "{{ (vpsmith_external_result.stderr | default(vpsmith_external_result.msg, true))[-3000:] }}"

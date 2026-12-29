@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -6,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import SSH_PORT, is_port, ssh_user, target_host
+from .checks import SSH_PORT, is_port, ssh_user, target_host
 from .secrets import temporary_vars
 from .tools import ProcessOptions, run
 
@@ -15,10 +17,15 @@ from .tools import ProcessOptions, run
 INHERITED_ANSIBLE_SETTINGS = frozenset({"ANSIBLE_COLLECTIONS_PATH", "ANSIBLE_HOME", "ANSIBLE_REMOTE_TEMP"})
 
 
+UNREACHABLE = 4  # the exit code of ansible-playbook if it cannot connect to the target
+FAILURE_MESSAGE = re.compile(r'"msg": ("(?:[^"\\]|\\.)*")')
+
+
 class AnsibleError(ValueError):
-    def __init__(self, message, *, exit_code=None):
+    def __init__(self, message, *, exit_code=None, output=""):
         super().__init__(message)
         self.exit_code = exit_code
+        self.output = output
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,14 +143,24 @@ def run_playbook(
             return context.execute(argv, options=ProcessOptions(env=env), output_callback=output_callback)
 
 
-def run_automation(context: PlaybookContext, name: str, values: dict) -> None:
+def run_automation(context: PlaybookContext, name: str, values: dict, secrets_map: dict | None = None) -> None:
     playbook = Path(__file__).parents[3] / "automation" / name
     try:
-        completed = run_playbook(context, playbook, values)
+        completed = run_playbook(context, playbook, values, secrets_map)
     except OSError as exc:
         raise AnsibleError(f"{name} could not be started") from exc
     if completed.returncode != 0:
-        raise AnsibleError(f"{name} failed with exit code {completed.returncode}", exit_code=completed.returncode)
+        raise AnsibleError(
+            f"{name} failed with exit code {completed.returncode}",
+            exit_code=completed.returncode,
+            output=completed.stdout or "",
+        )
+
+
+def failure_message(output: str) -> str:
+    """The message of the last failed task in the output of a playbook, or an empty text."""
+    messages = FAILURE_MESSAGE.findall(output)
+    return json.loads(messages[-1]) if messages else ""
 
 
 def reset_known_host(data_dir: Path, target: AnsibleTarget, *, execute=run) -> bool:

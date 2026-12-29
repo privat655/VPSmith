@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_macros.html" import check, failed, form_errors with context %}
+{% set active_area = "backups" %}
+{% block title %}{{ _("Speicherorte") }}{% endblock %}
+{% block content %}
+  {% set submitted = form_error and form_error.form == 'settings' %}
+  {% macro box(name, on, label) %}<label class="cell"><input type="checkbox" name="{{ name }}" value="yes" aria-label="{{ label }}" {% if ((form.get(name) == 'yes') if submitted else on) %}checked{% endif %}></label>{% endmacro %}
+  {% macro number(name, value, choices) %}{% set chosen = form.get(name, value)|string if submitted else value|string %}<select name="{{ name }}" aria-label="{{ _('Aufbewahren je Package') }}">{% for choice in choices %}<option value="{{ choice }}" {% if choice|string == chosen %}selected{% endif %}>{{ _("letzte {count}", count=choice) }}</option>{% endfor %}</select>{% endmacro %}
+  <h1>{{ _("Speicherorte") }}</h1>
+  <ul class="rows">
+    <li><strong>{{ places['local'] }}</strong><span>{{ _("{size} frei", size=free_bytes|size) }}</span></li>
+    {% for storage in settings.storages %}
+      <li><strong>{{ places[storage.id] }}</strong><span>{{ _("Bucket {bucket}", bucket=storage.bucket) }}</span><a class="button" href="/storage/connect?storage={{ storage.id }}">{{ _("Zugang ändern") }}</a>
+        <details class="inline" {{ failed('remove-' ~ storage.id) }}><summary>{{ _("Trennen") }}</summary>
+          <form method="post" action="/storage/remove">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="storage" value="{{ storage.id }}">
+            {{ form_errors('remove-' ~ storage.id) }}
+            {{ check('confirmed', _("Studio nutzt diesen Speicher nicht mehr. Die Sicherungen im Bucket bleiben liegen."), required=True, form_name='remove-' ~ storage.id) }}
+            <button class="danger">{{ _("Speicher trennen") }}</button></form></details></li>
+    {% endfor %}
+  </ul>
+  {% if settings.storages|length < 2 %}<div class="actions"><a class="button {{ 'main' if not settings.storages }}" href="/storage/connect">{{ _("Externen Speicher verbinden") if not settings.storages else _("Zweiten Speicher verbinden") }}</a></div>{% endif %}
+  <form method="post" action="/storage/plan" class="block" id="storage-form" data-newest="{{ newest_bytes }}" data-free="{{ free_bytes }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <h2>{{ _("Was liegt wo?") }}</h2>
+    {{ form_errors('settings') }}
+    <div class="scroll"><table class="grid places">
+      <thead><tr><th></th>{% for name in places.values() %}<th>{{ name }}</th>{% endfor %}<th>{{ _("Aufbewahren je Package") }}</th></tr></thead>
+      <tbody>
+        {% for cause, title in (('update', _("Sicherung vor einem Update")), ('manual', _("Manuelle Sicherung"))) %}
+          {% set plan = settings.plan(cause) %}
+          <tr data-cause><th>{{ title }}</th>{% for place, name in places.items() %}<td>{{ box(cause ~ '_' ~ place, plan.local if place == 'local' else place in plan.storages, title ~ ', ' ~ name) }}</td>{% endfor %}<td>{{ number(cause ~ '_keep', plan.keep, keep_choices) }}</td></tr>
+        {% endfor %}
+        <tr><th>{{ _("Projektdatei") }}</th>{% for place, name in places.items() %}<td>{% if place == 'local' %}<label class="cell"><input type="checkbox" checked disabled aria-label="{{ _('Projektdatei') }}, {{ name }}" title="{{ _('Die Projektdatei liegt immer auch auf diesem Rechner.') }}"></label>{% else %}{{ box('project_' ~ place, place in settings.project_file, _("Projektdatei") ~ ', ' ~ name) }}{% endif %}</td>{% endfor %}<td class="aside">{{ _("extern die letzten 10") if settings.storages else '' }}</td></tr>
+      </tbody>
+    </table></div>
+    <p class="aside">{{ _("Extern liegt alles nur verschlüsselt. Lesen kann es nur, wer Projektdatei und Projekt-Passwort hat. App-Exporte folgen der manuellen Sicherung.") }}</p>
+    {% if settings.storages %}
+      <details><summary>{{ _("Versehentlich gelöscht") }}</summary>
+        <label class="field"><span>{{ _("Gelöschte Sicherungen") }}</span><select name="keep_deleted_days">{% for days in keep_deleted_choices %}<option value="{{ days }}" {% if days == settings.keep_deleted_days %}selected{% endif %}>{{ _("sofort endgültig löschen") if days == 0 else _("noch {days} Tage wiederherstellbar", days=days) }}</option>{% endfor %}</select><small>{{ _("Gilt für externe Sicherungen, die du selbst löschst. So lange kosten sie weiter Speicherplatz.") }}</small></label>
+      </details>
+    {% endif %}
+    <div class="band" id="space" role="status" hidden></div>
+    <div class="actions"><button{% if settings.storages %} class="main"{% endif %}>{{ _("Änderungen ansehen") }}</button><a class="text" href="/project-backups">{{ _("Zurück") }}</a></div>
+  </form>
+{% endblock %}
+{% block scripts %}
+  <script>
+    // The space that all kept backups need. Unlike this machine, an external storage keeps only the changes.
+    const form = document.getElementById("storage-form"), space = document.getElementById("space");
+    const names = {{ places.values()|list|tojson }}, newest = Number(form.dataset.newest), free = Number(form.dataset.free);
+    const size = bytes => bytes < 1e9 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(bytes < 1e10 ? 1 : 0)} GB`;
+    const show = () => {
+      const rows = [...form.querySelectorAll("[data-cause]")];
+      const kept = names.map((_name, at) => rows.reduce((sum, row) => sum + (row.querySelectorAll("input")[at].checked ? Number(row.querySelector("select").value) : 0), 0));
+      if (!newest) return;
+      space.hidden = false;
+      space.replaceChildren(...names.map((name, at) => {
+        const line = document.createElement("span"), bytes = kept[at] * newest;
+        line.textContent = !bytes ? _("{name}: keine Sicherungen", {name}) : at ? _("{name}: höchstens {size}, meist viel weniger", {name, size: size(bytes)}) : bytes > free ? _("{name}: bis zu {size}. Das passt nicht, hier sind nur {free} frei.", {name, size: size(bytes), free: size(free)}) : _("{name}: bis zu {size}", {name, size: size(bytes)});
+        return line;
+      }));
+      space.classList.toggle("bad", kept[0] * newest > free);
+    };
+    form.addEventListener("change", show);
+    show();
+  </script>
+{% endblock %}

@@ -116,7 +116,7 @@ class ProjectSessionTests(StudioTestBase):
     def test_opening_a_project_of_an_older_format_upgrades_it_and_says_so(self):
         token = self.csrf()
         state = self.store.current.path / "state.json"
-        state.write_text(state.read_text().replace('"schema":3', '"schema":1'))  # as an older version sealed it
+        state.write_text(state.read_text().replace('"schema":4', '"schema":1'))  # as an older version sealed it
         self.assertEqual(self.post("/projects/close", _csrf=token).status_code, 302)
 
         def step(workspace):

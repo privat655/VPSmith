@@ -9,8 +9,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from .checks import reject_unexpected_fields, variable_id
 from .migrations import PACKAGE_STEPS, FormatError, upgrade_document
-from .model import reject_unexpected_fields, variable_id
 
 PACKAGE_SCHEMA = 1
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")

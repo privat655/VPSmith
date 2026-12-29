@@ -366,6 +366,7 @@ def _seal(store, opened) -> bool:
     """A failed seal never turns the operation's own result into a failure."""
     try:
         store.persist(opened)
+        store.share_sealed()
     except (ContainerError, OSError):
         return False
     return True

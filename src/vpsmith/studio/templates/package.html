@@ -117,7 +117,7 @@
       {% if snapshots %}
         <ul class="rows">
           {% for snapshot in snapshots %}
-            <li><strong>{{ snapshot.info.created_at|local_time }}</strong><span>{{ snapshot.info.package_version }}, {{ snapshot.size_bytes|size }}</span>{{ post('/internal-snapshots/restore/plan', _("Zurückspielen"), {'snapshot': snapshot.name}, 'text') }}</li>
+            <li><strong>{{ snapshot.info.created_at|local_time }}</strong><span>{{ snapshot.info.package_version }}, {{ snapshot.size_bytes|size }}{% if places|length > 1 %}<small>{{ snapshot.places|map('place_name', places)|join(', ') }}</small>{% endif %}</span>{{ post('/internal-snapshots/restore/plan', _("Zurückspielen"), {'snapshot': snapshot.name}, 'text') }}</li>
           {% endfor %}
         </ul>
       {% endif %}

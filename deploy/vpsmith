@@ -23,8 +23,8 @@ readonly mark="# Managed by VPSmith (deploy/vpsmith)"
 # Studio's own browser host (loopback): cookies are not port-bound, a dedicated host keeps the access
 # cookie away from other services on 127.0.0.1.
 readonly studio_url=http://vpsmith.localhost:$port
-readonly packages="python3-venv git openssh-client age tar zstd bsdutils gh ca-certificates"
-readonly tools="ansible-playbook ansible-doc ssh ssh-keygen git gh age age-keygen script tar zstd"
+readonly packages="python3-venv git openssh-client age tar zstd bsdutils gh ca-certificates restic rclone"
+readonly tools="ansible-playbook ansible-doc ssh ssh-keygen git gh age age-keygen script tar zstd restic rclone"
 # Without a user runtime directory a private one under $logs, never /tmp.
 if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then runtime=$XDG_RUNTIME_DIR/vpsmith; else runtime=$logs/run; fi
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

@@ -58,5 +58,13 @@
         {{ check('replace', _("Vorhandenes Projekt mit diesem Namen ersetzen. Die alte Projektdatei bleibt im Ordner replaced."), form_name='import') }}
         <div class="actions"><button>{{ _("Importieren und öffnen") }}</button></div></form>
     </details>
+    <details {{ failed('find') }}>
+      <summary>{{ _("Projekt aus externem Speicher holen") }}</summary>
+      <form method="post" action="/projects/external">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        {{ form_errors('find') }}
+        {% set form_name = 'find' %}{% include "_storage_fields.html" %}
+        <div class="actions"><button>{{ _("Projekte suchen") }}</button></div></form>
+    </details>
   {% endif %}
 {% endblock %}

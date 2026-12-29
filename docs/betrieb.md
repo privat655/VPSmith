@@ -57,7 +57,7 @@ Die folgenden Pfade gelten bei einer Installation mit den Standardeinstellungen.
 | Pfad | Inhalt |
 | --- | --- |
 | `~/.local/share/vpsmith/projects/` | Verschlüsselte Projektdateien mit der Endung `.vpsmith.age` |
-| `~/.local/share/vpsmith/backups/` | Sicherungen und App-Exporte je Projekt |
+| `~/.local/share/vpsmith/backups/` | Sicherungen und App-Exporte je Projekt, soweit sie [auf diesem Rechner](sicherungen.md#sicherungen-extern-speichern) liegen |
 | `~/.local/share/vpsmith/open/` | Entschlüsselte Arbeitskopie des offenen Projekts |
 | `~/.local/share/vpsmith/replaced/` | Beim Import ersetzte Projektdateien |
 | `~/.local/share/vpsmith/pre-update/` | Projektdateien vom Stand vor dem Studio-Update |
@@ -70,12 +70,12 @@ Läuft dein Rechner selbst in einem Container, beende Studio vor dem Stoppen des
 
 ## Studio aktualisieren
 
-Wechsle im ursprünglichen Klon zum gewünschten Release-Tag. Das Beispiel aktualisiert eine ältere Installation auf `v1.5.2`.
+Wechsle im ursprünglichen Klon zum gewünschten Release-Tag. Das Beispiel aktualisiert eine ältere Installation auf `v1.6.0`.
 
 ```sh
 cd VPSmith
 git fetch --tags
-git switch --detach v1.5.2
+git switch --detach v1.6.0
 bash deploy/vpsmith update
 ```
 

@@ -1,84 +1,22 @@
-import ipaddress
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 3
+from .checks import (
+    SSH_PORT,
+    ModelError,
+    is_port,
+    nonempty_string,
+    reject_unexpected_fields,
+    ssh_user,
+    target_host,
+    variable_id,
+)
+from .storage_settings import StorageSettings
+
+SCHEMA_VERSION = 4
 InputValue = str | int | bool
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-HOST_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-MAX_HOST_LENGTH = 253
-MAX_PORT = 65535
-SSH_PORT = 22
-SSH_USER = re.compile(r"^[A-Za-z0-9_.-]+$")
-# Input and secret ids become Ansible extra-vars, which override every other variable source.
-VARIABLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-RESERVED_PREFIXES = ("ansible_", "vpsmith_")
-RESERVED_IDS = frozenset(
-    {
-        "environment",
-        "group_names",
-        "groups",
-        "hostvars",
-        "inventory_dir",
-        "inventory_file",
-        "inventory_hostname",
-        "inventory_hostname_short",
-        "lookup",
-        "omit",
-        "play_hosts",
-        "playbook_dir",
-        "query",
-        "role_name",
-        "role_path",
-    }
-)
-
-
-class ModelError(ValueError):
-    """Persisted model data is invalid or unsupported."""
-
-
-def variable_id(value: object, name: str, error: type[Exception] = ModelError) -> str:
-    """A data key that can never set Ansible connection settings, magic variables or platform values.
-
-    Package manifests and saved (also imported) project state share this one rule.
-    """
-    if not isinstance(value, str) or not VARIABLE_ID.fullmatch(value):
-        raise error(f"{name} must match {VARIABLE_ID.pattern}")
-    if value.startswith(RESERVED_PREFIXES) or value in RESERVED_IDS:
-        raise error(f"{name} {value} is reserved")
-    return value
-
-
-def reject_unexpected_fields(raw: dict, fields: set[str], message: str, error: type[Exception] = ModelError) -> None:
-    unexpected = set(raw) - fields
-    if unexpected:
-        raise error(f"{message}: {', '.join(sorted(unexpected))}")
-
-
-def target_host(value: object, error: type[Exception] = ModelError) -> str:
-    """A hostname or a plain IP address; saved (also imported) state and Ansible share this rule.
-
-    IPv6 zone ids (``fe80::1%eth0``) are rejected: Python accepts any text after ``%``, and the
-    host reaches Ansible and OpenSSH as a connection value.
-    """
-    if not isinstance(value, str) or not 0 < len(value) <= MAX_HOST_LENGTH:
-        raise error("The address is missing or too long.")
-    labels = value.removesuffix(".").split(".")
-    if not (is_ip_address(value) or all(HOST_LABEL.fullmatch(label) for label in labels)):
-        raise error("The address is not a valid host name or IP address.")
-    return value
-
-
-def ssh_user(value: object, error: type[Exception] = ModelError) -> str:
-    if not isinstance(value, str) or not SSH_USER.fullmatch(value):
-        raise error("The SSH user has invalid characters.")
-    return value
-
-
-def is_port(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_PORT
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,8 +145,8 @@ class GitSource:
             return
         if self.kind != "github":
             raise ModelError(f"unsupported Git source kind: {self.kind!r}")
-        _nonempty_string(self.username, "GitHub username")
-        _nonempty_string(self.repository, "GitHub repository")
+        nonempty_string(self.username, "GitHub username")
+        nonempty_string(self.repository, "GitHub repository")
 
     @classmethod
     def from_dict(cls, raw: object) -> "GitSource":
@@ -235,9 +173,10 @@ class State:
     schema: int = SCHEMA_VERSION
     source: GitSource | None = None
     target: TargetState | None = None
+    storage: StorageSettings = StorageSettings()
 
     def __post_init__(self):
-        _nonempty_string(self.project_name, "project name")
+        nonempty_string(self.project_name, "project name")
 
     @classmethod
     def from_dict(cls, raw: object) -> "State":
@@ -245,14 +184,17 @@ class State:
             raise ModelError("state root must be an object")
         if raw.get("schema") != SCHEMA_VERSION:
             raise ModelError(f"unsupported state schema: {raw.get('schema')!r}")
-        reject_unexpected_fields(raw, {"schema", "project_name", "source", "target"}, "unexpected state fields")
+        reject_unexpected_fields(
+            raw, {"schema", "project_name", "source", "target", "storage"}, "unexpected state fields"
+        )
         if "project_name" not in raw:
             raise ModelError("project_name is required")
         source_raw = raw.get("source")
         target_raw = raw.get("target")
         target = None if target_raw is None else TargetState.from_dict(target_raw)
         source = None if source_raw is None else GitSource.from_dict(source_raw)
-        return cls(schema=SCHEMA_VERSION, project_name=raw["project_name"], source=source, target=target)
+        storage = StorageSettings.from_dict(raw["storage"]) if "storage" in raw else StorageSettings()
+        return cls(raw["project_name"], SCHEMA_VERSION, source, target, storage)
 
     def to_dict(self) -> dict:
         if self.schema != SCHEMA_VERSION:
@@ -262,30 +204,15 @@ class State:
             "project_name": self.project_name,
             "source": None if self.source is None else self.source.to_dict(),
             "target": None if self.target is None else self.target.to_dict(),
+            "storage": self.storage.to_dict(),
         }
 
 
-def _nonempty_string(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ModelError(f"{name} must be a non-empty string")
-    return value
-
-
 def _segment(value: object, name: str) -> str:
-    text = _nonempty_string(value, name)
+    text = nonempty_string(value, name)
     if not SEGMENT.fullmatch(text) or text in {".", ".."}:
         raise ModelError(f"{name} must be a safe path segment")
     return text
-
-
-def is_ip_address(value: str) -> bool:
-    if "%" in value:
-        return False
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _input_pairs(inputs: object) -> tuple[tuple[str, InputValue], ...]:

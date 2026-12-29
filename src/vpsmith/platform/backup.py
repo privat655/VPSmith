@@ -1,26 +1,28 @@
+import hashlib
 import json
 import posixpath
 import tarfile
 import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
+from .external import ExternalStore
+from .external_backups import ExternalBackup, ExternalBackups
 from .files import replace_durably, write_durably
 from .history import read_history
 from .manifest import ModulePackage
 from .migrations import SNAPSHOT_STEPS, FormatError, upgrade_document
 from .runner import run_operation
 from .secrets import local_age_recipient
+from .storage_settings import LOCAL, BackupPlan, StorageSettings
 from .tools import run, stream
 
 INTERNAL_SNAPSHOT_SCHEMA = 3
-# The newest safety points and app exports kept per package; creating one deletes the older ones,
-# except the safety point from before an update that has not succeeded yet.
-RETENTION = 5
+SNAPSHOT_SUFFIX = ".tar.age"
 CAUSES = frozenset({"manual", "update"})
 MANIFEST_KEYS = frozenset(
     {
@@ -68,6 +70,7 @@ class SnapshotEntry:
     info: SnapshotInfo | None  # None: this project's key cannot decrypt the archive, or it is damaged
     restored_at: str | None
     size_bytes: int
+    places: tuple[str, ...] = (LOCAL,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,11 +78,23 @@ class ModuleArtifact:
     name: str
     size: int
     created: str
+    places: tuple[str, ...] = (LOCAL,)
+
+
+@dataclass(frozen=True, slots=True)
+class BackupPlaces:
+    """Where the backups of a project go, and its external storages. Without them, all stay on this machine."""
+
+    settings: StorageSettings = StorageSettings()
+    stores: dict[str, ExternalStore] = field(default_factory=dict)
+
+
+ONLY_LOCAL = BackupPlaces()
 
 
 @dataclass(frozen=True, slots=True)
 class BackupTools:
-    """The functions that the backups of a project use. Tests give fakes.
+    """The functions and the places that the backups of a project use. Tests give fakes.
 
     `release_resolver` gives the release of a package version, and `output_callback` gets the output.
     """
@@ -89,6 +104,7 @@ class BackupTools:
     execute: Callable = run
     stream: Callable = stream
     output_callback: Callable | None = None
+    places: BackupPlaces = ONLY_LOCAL
 
 
 DEFAULT_TOOLS = BackupTools()
@@ -124,6 +140,9 @@ class BackupStore:
     Archives live in ``backups`` beside the project container, encrypted to the project's
     age identity, so persisting the container never re-encrypts VPS data. The archives are
     the truth; the (password-encrypted) project workspace only caches their manifests.
+
+    A safety point can also, or only, be in an external storage (``external_backups``). The path of its archive in
+    ``internal_dir`` then still names it, also if this machine does not have the file.
     """
 
     def __init__(self, data_dir: Path, *, backups: Path, tools: BackupTools = DEFAULT_TOOLS):
@@ -132,20 +151,32 @@ class BackupStore:
         self.module_dir = Path(backups) / "module"
         self.index_dir = self.data_dir / "snapshot-index"
         self.tools = tools
+        self.settings = tools.places.settings
+        self.external: ExternalBackups | None = None  # `BackupManager` gives it the target that it needs
+
+    def _external(self) -> dict[str, ExternalBackup]:
+        """The external safety points by file name."""
+        found = {} if self.external is None else self.external.backups()
+        return {name: backup for name, backup in found.items() if name.endswith(SNAPSHOT_SUFFIX)}
 
     def _publish(self, destination: Path, staged: Path, manifest: dict, keep: str | None = None) -> None:
-        """Publish an encrypted archive with one rename, then keep the newest of its package (``RETENTION``).
-
-        The retention never deletes ``keep``, the safety point a restore is about to restore.
-        """
+        """Publish an encrypted archive with one rename, then delete the expired ones of its package on this machine."""
         _move_staged(staged, destination)
         self._cache(destination, manifest)
-        package_id = manifest["package_id"]
-        kept = [entry for entry in self.snapshots() if entry.info and entry.info.package_id == package_id]
-        first_attempt = self._first_update_attempt(package_id, kept)
-        for entry in kept[RETENTION:]:
-            if entry is not first_attempt and entry.name != keep:
-                self.delete_snapshot(entry.name)
+        self._expire_local(manifest["package_id"], keep)
+
+    def _expire_local(self, package_id: str, keep: str | None = None) -> None:
+        for name in self._expired(package_id, LOCAL) - {keep}:
+            self._delete_local(name)
+
+    def _expired(self, package_id: str, place: str) -> set[str]:
+        """The safety points of the package that the settings do not keep at the place any more.
+
+        The one from before an update that has not succeeded yet never expires.
+        """
+        own = [entry for entry in self.snapshots() if entry.info and entry.info.package_id == package_id]
+        first_attempt = self._first_update_attempt(package_id, own)
+        return {entry.name for entry in expired_copies(self.settings, own, place) if entry is not first_attempt}
 
     def _first_update_attempt(self, package_id: str, entries: list[SnapshotEntry]) -> SnapshotEntry | None:
         """The safety point taken before the first update attempt since the package last applied successfully.
@@ -170,9 +201,17 @@ class BackupStore:
     def snapshot(self, name: str) -> Path:
         """An existing internal snapshot by file name; never a path from outside the store."""
         artifact = self.internal_dir / name
-        if not name or not _is_stored(artifact, name):
+        here = bool(name) and _is_stored(artifact, name)
+        if not here and name not in self._external():
             raise BackupError("internal snapshot not found")
         return artifact
+
+    def fingerprint(self, artifact: Path) -> str:
+        """Changes if the content of the safety point changes: a plan binds to it."""
+        if not artifact.is_file():
+            return ",".join(snapshot_id for _place, snapshot_id in self._external()[artifact.name].copies)
+        with artifact.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
 
     def snapshots(self) -> list[SnapshotEntry]:
         """Newest first, from the cached manifests; the archives decide what exists.
@@ -180,22 +219,36 @@ class BackupStore:
         An archive without a cached manifest (newer than an imported project file, or copied in)
         has its manifest decrypted once; one this project cannot decrypt is listed without it.
         """
-        entries = [self._entry(artifact) for artifact in self.internal_dir.glob("*.tar.age")]
+        external = self._external()
+        names = {artifact.name for artifact in self.internal_dir.glob(f"*{SNAPSHOT_SUFFIX}")} | set(external)
+        entries = [self._entry(self.internal_dir / name, external.get(name)) for name in names]
         if self.index_dir.is_dir():
-            self._prune_index({entry.name for entry in entries})
+            self._prune_index(names)
         # File names carry a random suffix; only the recorded time orders them.
         return sorted(
             entries, key=lambda entry: (entry.info.created_at if entry.info else "", entry.name), reverse=True
         )
 
-    def _entry(self, artifact: Path) -> SnapshotEntry:
+    def _entry(self, artifact: Path, external: ExternalBackup | None) -> SnapshotEntry:
+        restored = self._index(artifact, ".restored")
+        restored_at = restored.read_text(encoding="utf-8").strip() if restored.is_file() else None
+        copies = external.places if external else ()
+        if not artifact.is_file():
+            return SnapshotEntry(
+                artifact.name, self._external_info(artifact, external), restored_at, external.size_bytes, copies
+            )
         try:
             info = self.snapshot_listing(artifact)
         except BackupError:
             info = self._recover_listing(artifact)
-        restored = self._index(artifact, ".restored")
-        restored_at = restored.read_text(encoding="utf-8").strip() if restored.is_file() else None
-        return SnapshotEntry(artifact.name, info, restored_at, artifact.stat().st_size)
+        return SnapshotEntry(artifact.name, info, restored_at, artifact.stat().st_size, (LOCAL, *copies))
+
+    def _external_info(self, artifact: Path, external: ExternalBackup) -> SnapshotInfo | None:
+        try:
+            manifest = self._validate_manifest_dict(external.manifest)
+        except BackupError:
+            return None
+        return self._snapshot_info(artifact, manifest, external.size_bytes)
 
     def _prune_index(self, names: set[str]) -> None:
         """Delete the index entries of the archives that are not in `names`.
@@ -208,10 +261,37 @@ class BackupStore:
                 cached.unlink(missing_ok=True)
 
     def delete_snapshot(self, name: str) -> None:
+        """Delete a safety point everywhere. The settings can keep an external copy for some days (`undelete`)."""
         artifact = self.snapshot(name)
-        artifact.unlink()
-        for suffix in (".manifest.json", ".restored"):
-            self._index(artifact, suffix).unlink(missing_ok=True)
+        if name in self._external():
+            self.external.delete(name, self.settings.keep_deleted_days)
+        self._delete_local(artifact.name)
+
+    def deleted_snapshots(self) -> list[tuple[SnapshotEntry, str]]:
+        """The external safety points that the user can still get back, with the time when that ends."""
+        found = {} if self.external is None else self.external.deleted()
+        days = timedelta(days=self.settings.keep_deleted_days)
+        entries = [
+            (self._entry(self.internal_dir / name, backup), (datetime.fromisoformat(since) + days).isoformat())
+            for name, (backup, since) in found.items()
+        ]
+        return sorted((item for item in entries if item[0].info), key=lambda item: item[1], reverse=True)
+
+    def undelete_snapshot(self, name: str) -> None:
+        if self.external is None or name not in self.external.deleted():
+            raise BackupError("internal snapshot not found")
+        self.external.undelete(name)
+
+    def places(self, name: str) -> tuple[str, ...]:
+        external = self._external().get(name)
+        return (*((LOCAL,) if (self.internal_dir / name).is_file() else ()), *(external.places if external else ()))
+
+    def _delete_local(self, name: str) -> None:
+        artifact = self.internal_dir / name
+        artifact.unlink(missing_ok=True)
+        if name not in self._external():
+            for suffix in (".manifest.json", ".restored"):
+                self._index(artifact, suffix).unlink(missing_ok=True)
 
     def mark_restored(self, artifact: Path) -> None:
         self.index_dir.mkdir(mode=0o700, exist_ok=True)
@@ -231,15 +311,36 @@ class BackupStore:
                     datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(timespec="seconds"),
                 )
             )
+        for backup in self._external_exports().values():
+            package_id, created = backup.manifest["export"], backup.manifest["created_at"]
+            groups.setdefault(package_id, []).append(
+                ModuleArtifact(backup.name, backup.size_bytes, created, backup.places)
+            )
+        for artifacts in groups.values():
+            artifacts.sort(key=lambda artifact: artifact.created, reverse=True)  # stable: the older sort stays
         return dict(sorted(groups.items()))
+
+    def _external_exports(self) -> dict[str, ExternalBackup]:
+        found = {} if self.external is None else self.external.backups()
+        return {name: backup for name, backup in found.items() if "export" in backup.manifest}
 
     def open_module_backup(self, package_id: str, name: str) -> BinaryIO:
         """The plaintext app export as an open, already unlinked file: nothing stays on disk after reading."""
         with self._decrypted(self._module_backup(package_id, name), "module-backup.tar.zst") as plain:
             return plain.open("rb")
 
+    def external_export(self, package_id: str, name: str) -> tuple[list[str], dict[str, str | None]] | None:
+        """The command that gives an external app export as a tar archive, or None if this machine has the export."""
+        backup = self._external_exports().get(name)
+        if backup is None or backup.manifest["export"] != package_id:
+            return None
+        return self.external.archive_command(name)
+
     def delete_module_backup(self, package_id: str, name: str) -> None:
-        self._module_backup(package_id, name).unlink()
+        if self.external_export(package_id, name) is None:
+            self._module_backup(package_id, name).unlink()
+        else:
+            self.external.delete(name, keep_days=0)
 
     def _module_backup(self, package_id: str, name: str) -> Path:
         artifact = self.module_dir / package_id / name
@@ -248,10 +349,16 @@ class BackupStore:
         return artifact
 
     def _publish_export(self, destination: Path, staged: Path) -> None:
-        """Publish an encrypted app export with one rename, then keep the newest of its package (`RETENTION`)."""
+        """Publish an encrypted app export with one rename, then keep the newest of its package."""
         _move_staged(staged, destination)
-        for older in self.module_backups().get(destination.parent.name, [])[RETENTION:]:
-            (destination.parent / older.name).unlink()
+        self._expire_exports(destination.parent.name)
+
+    def _expire_exports(self, package_id: str) -> None:
+        for name in self._expired_exports(package_id, LOCAL):
+            (self.module_dir / package_id / name).unlink()
+
+    def _expired_exports(self, package_id: str, place: str) -> set[str]:
+        return {item.name for item in surplus(self.module_backups().get(package_id, []), self.settings.manual, place)}
 
     def _index(self, artifact: Path, suffix: str = ".manifest.json") -> Path:
         return self.index_dir / (Path(artifact).name + suffix)
@@ -306,10 +413,17 @@ class BackupStore:
 
     def snapshot_info(self, artifact: Path) -> SnapshotInfo:
         """Read the manifest of an encrypted internal snapshot without restoring it."""
-        return self._snapshot_info(Path(artifact), self._snapshot_manifest(artifact))
+        return self._artifact_info(Path(artifact), self._snapshot_manifest(artifact))
+
+    def _artifact_info(self, artifact: Path, manifest: dict) -> SnapshotInfo:
+        size = None if artifact.is_file() else self._external()[artifact.name].size_bytes
+        return self._snapshot_info(artifact, manifest, size)
 
     def _snapshot_manifest(self, artifact: Path) -> dict:
         """The archive's own manifest (its first member); the rest of the snapshot is never decrypted."""
+        external = None if Path(artifact).is_file() else self._external().get(Path(artifact).name)
+        if external is not None:
+            return self._validate_manifest_dict(external.manifest)
         try:
             with self._decrypting(artifact) as plain, tarfile.open(fileobj=plain, mode="r|") as opened:
                 member = opened.next()
@@ -327,7 +441,7 @@ class BackupStore:
         return self._snapshot_info(artifact, self._read_manifest(self._index(artifact)))
 
     @staticmethod
-    def _snapshot_info(artifact: Path, manifest: dict) -> SnapshotInfo:
+    def _snapshot_info(artifact: Path, manifest: dict, size_bytes: int | None = None) -> SnapshotInfo:
         return SnapshotInfo(
             artifact,
             manifest["package_id"],
@@ -336,22 +450,18 @@ class BackupStore:
             tuple(manifest["persistent_paths"]),
             manifest["created_at"],
             manifest["cause"],
-            artifact.stat().st_size,
+            artifact.stat().st_size if size_bytes is None else size_bytes,
         )
 
-    def _assemble(self, work: Path, package: ModulePackage, inputs: dict, cause: str) -> tuple[Path, dict]:
-        """Put the manifest of a new safety point and its storage archive together in `snapshot.tar` in `work`.
-
-        Give the path of `snapshot.tar` and the manifest.
-        """
-        manifest = _manifest(package, inputs, cause)
+    def _assemble(self, work: Path, manifest: dict) -> Path:
+        """Put the manifest of a new safety point and its storage archive together in `snapshot.tar` in `work`."""
         (work / "manifest.json").write_text(_json_line(manifest), encoding="utf-8")
         plain = work / "snapshot.tar"
         self._command(
             ["tar", "-C", str(work), "-cf", str(plain), "manifest.json", "storage.tar.zst"],
             "could not assemble internal snapshot",
         )
-        return plain, manifest
+        return plain
 
     def _command(self, argv: list, message: str) -> None:
         """Do a local command. Raise `BackupError` with `message` if it does not start or its exit code is not 0."""
@@ -434,7 +544,26 @@ class BackupStore:
             raise BackupError("internal snapshot does not match its immutable Git release")
 
 
-def _manifest(package: ModulePackage, inputs: dict, cause: str) -> dict:
+def surplus(items: list, plan: BackupPlan, place: str) -> list:
+    """The items, newest first, whose copy at the place is more than the plan keeps.
+
+    Each place of the plan counts only its own copies: a storage that missed some backups keeps its older ones. A place
+    that the plan does not use any more also counts the newer backups at the other places, thus they replace its own.
+    """
+    counted = [item for item in items if place in item.places] if place in plan.places else items
+    return [item for item in counted[plan.keep :] if place in item.places]
+
+
+def expired_copies(settings: StorageSettings, entries: list[SnapshotEntry], place: str) -> list[SnapshotEntry]:
+    """The surplus safety points of one package at the place, counted for each cause."""
+    return [
+        entry
+        for cause in sorted(CAUSES)
+        for entry in surplus([item for item in entries if item.info.cause == cause], settings.plan(cause), place)
+    ]
+
+
+def manifest_of(package: ModulePackage, inputs: dict, cause: str) -> dict:
     """The manifest of a new safety point."""
     return {
         "schema": INTERNAL_SNAPSHOT_SCHEMA,

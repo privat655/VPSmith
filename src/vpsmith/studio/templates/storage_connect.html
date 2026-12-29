@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "_macros.html" import form_errors, refill, text_field with context %}
+{% set active_area = "backups" %}
+{% block title %}{{ _("Speicher verbinden") }}{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block content %}
+  <h1>{{ _("Zugang ändern") if storage else _("Speicher verbinden") }}</h1>
+  {% include "_storage_help.html" %}
+  <form method="post" action="/storage/connect">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% if storage %}<input type="hidden" name="storage" value="{{ storage.id }}">{% endif %}
+    {{ form_errors('connect') }}
+    {% set form_name = 'connect' %}{% include "_storage_fields.html" %}
+    {% if storage %}<p class="aside">{{ _("Mit einem anderen Bucket zeigt Studio die Sicherungen im alten Bucket nicht mehr an. Sie bleiben dort liegen.") }}</p>{% endif %}
+    <p class="aside">{{ _("Studio schreibt, liest und löscht eine kleine Testdatei. Erst wenn das klappt, speichert es den Zugang.") }}</p>
+    <div class="actions"><button class="main">{{ _("Testen und speichern") }}</button><a class="text" href="/storage">{{ _("Abbrechen") }}</a></div></form>
+{% endblock %}

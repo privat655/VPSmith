@@ -83,6 +83,7 @@
       changed_when: false
       failed_when: n8n_ports.stdout | trim != ''
 
+    # Authelia sends a GET to the login with 302 and a POST with 303.
     - name: Check the n8n UI and an unlisted webhook path require the Core login
       ansible.builtin.command:
         argv: [curl, --silent, --show-error, --insecure, --output, /dev/null, --write-out, '%{http_code}', --request, "{{ item.method }}", --resolve, "{{ hostname }}:8443:127.0.0.1", "https://{{ hostname }}:8443{{ item.path }}"]
@@ -91,7 +92,7 @@
         - {method: POST, path: /webhook/vpsmith-unlisted-probe}
       register: n8n_protected
       changed_when: false
-      failed_when: n8n_protected.stdout | trim not in ['302', '401', '403']
+      failed_when: n8n_protected.stdout | trim not in ['302', '303', '401', '403']
 
     # Caddy cleans this path to the public one, but n8n reads it as a path below /rest.
     - name: Check a detour through a public webhook path requires the Core login
@@ -99,7 +100,7 @@
         argv: [curl, --silent, --show-error, --insecure, --path-as-is, --output, /dev/null, --write-out, '%{http_code}', --resolve, "{{ hostname }}:8443:127.0.0.1", "https://{{ hostname }}:8443/rest/..{{ public_paths | first | replace('/', '%2f') }}"]
       register: n8n_detour
       changed_when: false
-      failed_when: n8n_detour.stdout | trim not in ['302', '401', '403']
+      failed_when: n8n_detour.stdout | trim not in ['302', '303', '401', '403']
       when: public_paths | length > 0
 
     - name: Check a listed public webhook path skips the Core login
@@ -107,5 +108,5 @@
         argv: [curl, --silent, --show-error, --insecure, --output, /dev/null, --write-out, '%{http_code}', --request, POST, --resolve, "{{ hostname }}:8443:127.0.0.1", "https://{{ hostname }}:8443{{ public_paths | first }}"]
       register: n8n_public
       changed_when: false
-      failed_when: n8n_public.stdout | trim in ['000', '302', '401', '403']
+      failed_when: n8n_public.stdout | trim in ['000', '302', '303', '401', '403']
       when: public_paths | length > 0

@@ -153,7 +153,7 @@ def split_secret_values(data_dir: Path, declared: Mapping[str, Iterable[str]], *
         _write_secret_map(data_dir, kept | copies, execute=execute)
 
 
-def delete_secret_values(data_dir: Path, package_id: str, secret_ids, *, execute=run) -> None:
+def delete_secret_values(data_dir: Path, package_id: str | None, secret_ids, *, execute=run) -> None:
     secret_ids = tuple(dict.fromkeys(secret_ids))
     if not secret_ids:
         return

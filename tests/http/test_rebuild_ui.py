@@ -309,5 +309,7 @@ class RebuildTests(StudioTestBase):
         self.assertIn("Synthetic Core braucht eine neue Sicherung.", overview)
         self.assertIn('action="/internal-snapshots"', overview)
         self.assertIn("Die Projektdatei wurde noch nie exportiert.", overview)
-        old = SimpleNamespace(state=load_state(self.project), last_b2_export="2020-01-01T00:00:00+00:00")
+        old = SimpleNamespace(
+            state=load_state(self.project), last_b2_export="2020-01-01T00:00:00+00:00", backups_dir=self.project
+        )
         self.assertIn("Die Projektdatei wurde zuletzt vor", export_reminder(old))

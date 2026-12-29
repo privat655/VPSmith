@@ -12,14 +12,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "http"))
 
 from support import fake_age_tools
 
-from vpsmith.platform.backup import RETENTION, BackupError, BackupTools, SnapshotUnhealthy
+from vpsmith.platform.backup import BackupError, BackupTools, SnapshotUnhealthy
 from vpsmith.platform.backup_manager import BackupManager
 from vpsmith.platform.secrets import ensure_local_age_identity
+from vpsmith.platform.storage_settings import StorageSettings
 
 MODULE = (
     "schema: 1\nid: demo-app\nkind: app\nversion: 1.0.0\ndisplay_name: Demo\n"
     "core: core-x\nrequires: []\ninputs: []\nsecrets: []\npersistent_paths: {paths}\n"
 )
+
+RETENTION = StorageSettings().manual.keep
 
 
 def make_package(data_dir: Path, persistent_paths="[]"):
@@ -216,12 +219,14 @@ class SnapshotInfoTests(unittest.TestCase):
         for day in range(2, RETENTION + 3):
             attempts.append(self.manager.create(package, cause="update"))
             self.rewrite(attempts[-1], created_at=f"2026-01-0{day}T00:00:00+00:00")
-        self.assertEqual({entry.name for entry in self.manager.snapshots()}, {artifact.name for artifact in attempts})
+        names = {entry.name for entry in self.manager.snapshots()}
+        self.assertEqual(names, {manual.name, *(artifact.name for artifact in attempts)})
 
         applied("2026-01-09T00:00:00+00:00")  # the update succeeds; the older safety points may go
-        newest = self.manager.create(package)
+        newest = self.manager.create(package, cause="update")
         remaining = {entry.name for entry in self.manager.snapshots()}
-        self.assertEqual(remaining, {newest.name, *(artifact.name for artifact in attempts[-(RETENTION - 1) :])})
+        kept = attempts[-(RETENTION - 1) :]
+        self.assertEqual(remaining, {manual.name, newest.name, *(artifact.name for artifact in kept)})
 
     def test_a_package_without_stop_yml_is_saved_from_running_services_and_says_so(self):
         package = make_package(self.data_dir, persistent_paths='["/srv/demo"]')
@@ -250,11 +255,11 @@ class SnapshotInfoTests(unittest.TestCase):
         self.manager._run_automation = lambda name, values: Path(values["vpsmith_archive_local"]).write_bytes(b"x")
         created = self.manager.create_module_backup(package)
         names = [item.name for item in self.manager.module_backups()["demo-app"]]
-        self.assertEqual(names[0], created.name)
+        self.assertEqual(names[0], created)
         self.assertEqual(len(names), RETENTION)
         self.assertNotIn("demo-app-1.tar.zst.age", names)
-        self.manager.delete_module_backup("demo-app", created.name)
-        self.assertNotIn(created.name, [item.name for item in self.manager.module_backups()["demo-app"]])
+        self.manager.delete_module_backup("demo-app", created)
+        self.assertNotIn(created, [item.name for item in self.manager.module_backups()["demo-app"]])
         with self.assertRaises(BackupError):
             self.manager.delete_module_backup("..", "demo-app")
 

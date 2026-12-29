@@ -1,0 +1,8 @@
+{# The access to an external storage: `form_name` is its form, `storage` is the saved one or none. #}
+{% from "_macros.html" import refill, text_field with context %}
+{% set chosen = refill(form_name, 'provider', storage.name if storage else 'Backblaze B2') %}
+<label class="field"><span>{{ _("Anbieter") }}</span><select name="provider">{% for name in storage_providers %}<option {% if name == chosen %}selected{% endif %}>{{ name }}</option>{% endfor %}<option value="other" {% if chosen not in storage_providers %}selected{% endif %}>{{ _("Anderer S3-Speicher") }}</option></select></label>
+{{ text_field(form_name, 'Endpoint', 'endpoint', storage.endpoint if storage else '', hint=_("Bei Backblaze steht er beim Bucket, zum Beispiel s3.eu-central-003.backblazeb2.com"), attrs='required autocomplete="off" spellcheck="false"') }}
+{{ text_field(form_name, 'Bucket', 'bucket', storage.bucket if storage else '', attrs='required autocomplete="off" spellcheck="false"') }}
+{{ text_field(form_name, _("Schlüssel-ID"), 'key_id', saved_key_id|default(''), hint=_("Bei Backblaze keyID, sonst Access Key"), attrs='required autocomplete="off" spellcheck="false"') }}
+{{ text_field(form_name, _("Schlüssel"), 'secret_key', type='password', hint=_("Leer lassen, wenn er gleich bleibt") if storage else _("Bei Backblaze applicationKey, sonst Secret Key"), attrs='autocomplete="off"' ~ ('' if storage else ' required')) }}

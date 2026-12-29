@@ -178,6 +178,10 @@ NOTICES = {
     "retarget": "Neuer Server gespeichert.",
     "target-discarded": "Server verworfen.",
     "snapshot-deleted": "Sicherung gelöscht.",
+    "snapshot-undeleted": "Die Sicherung ist wieder da.",
+    "storage-connected": "Speicher verbunden. Wähle jetzt, was dort liegen soll.",
+    "storage-saved": "Speicherorte gespeichert.",
+    "storage-removed": "Speicher getrennt.",
     "export-deleted": "App-Export gelöscht.",
     "migrated": "Das Projekt nutzt jetzt ein neueres Datenformat. Ältere VPSmith-Versionen öffnen es nicht mehr.",
 }

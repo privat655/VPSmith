@@ -9,7 +9,7 @@ VPSmith Studio keeps one encrypted project per server. Changes to packages are s
 Install Studio on your computer with **Ubuntu 26.04 LTS (amd64)**. You need Git, internet access and a normal user account with `sudo`.
 
 ```sh
-git clone --branch v1.5.2 https://github.com/privat655/VPSmith.git
+git clone --branch v1.6.0 https://github.com/privat655/VPSmith.git
 cd VPSmith
 bash deploy/vpsmith install
 ~/.local/bin/vpsmith start
@@ -39,7 +39,9 @@ Edit the files of a package and choose **Save and review**. The review shows the
 
 The **project file** has the Git history, SSH keys, secrets and the key to the backups. The **backups** have the data of each package. To restore, you need both and the project password.
 
-Open **Backups**, choose **Back up all** and then **Export**. Copy the export and `~/.local/share/vpsmith/backups/` to another disk. Keep the password separately.
+The easiest way is an external S3 storage such as Backblaze B2: open **Backups** and choose **Change storage locations**. Backups go straight from the server to the storage, encrypted, and only changes are transferred.
+
+Without one, open **Backups**, choose **Back up all** and then **Export**. Copy the export and `~/.local/share/vpsmith/backups/` to another disk. Keep the password separately.
 
 ## Documentation
 

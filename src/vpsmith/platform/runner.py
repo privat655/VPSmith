@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import TextIO
 
 from .ansible import AnsibleTarget, PlaybookContext, run_playbook
+from .checks import ModelError
 from .history import HistoryEntry, append_history, open_log, write_log
 from .manifest import ModulePackage, PackageError, load_package, paths_overlap
-from .model import ModelError, PackageRef, State, TargetState
+from .model import PackageRef, State, TargetState
 from .releases import release_tag
 from .secrets import SecretsError, load_secrets, redact_output
 from .state import load_state, save_state

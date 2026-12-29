@@ -1,11 +1,11 @@
 from flask import Blueprint, Response, abort, redirect, render_template, request
 
 from vpsmith.platform.bootstrap import BootstrapError
+from vpsmith.platform.checks import is_ip_address
 from vpsmith.platform.containers import ContainerError
 from vpsmith.platform.gitsync import GitRepo, GitSyncError, commit_changes
 from vpsmith.platform.history import read_history, record_action
 from vpsmith.platform.manifest import PackageError, adopt_example, working_packages
-from vpsmith.platform.model import is_ip_address
 from vpsmith.platform.overview import setup_steps
 from vpsmith.platform.secrets import ensure_local_age_identity
 from vpsmith.platform.workspace import GitHubAccess, WorkspaceError

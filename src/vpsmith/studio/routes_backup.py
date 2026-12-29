@@ -1,4 +1,3 @@
-import hashlib
 import os
 import tempfile
 from datetime import date
@@ -7,13 +6,14 @@ from pathlib import Path
 from flask import Blueprint, Response, abort, current_app, redirect, render_template, request, send_file
 
 from vpsmith.platform import workflows
-from vpsmith.platform.backup import RETENTION, BackupError, RestoredUnhealthy, SnapshotUnhealthy
+from vpsmith.platform.backup import BackupError, RestoredUnhealthy, SnapshotUnhealthy
 from vpsmith.platform.containers import ContainerError
 from vpsmith.platform.gitsync import GitRepo, GitSyncError, diff_refs
 from vpsmith.platform.history import read_history
 from vpsmith.platform.manifest import PackageError
 from vpsmith.platform.operations import Shown
 from vpsmith.platform.overview import rebuild
+from vpsmith.platform.tools import chunks
 from vpsmith.platform.workflows import Outcome
 
 from .common import (
@@ -29,6 +29,7 @@ from .i18n import _, translated
 from .overview_page import snapshot_groups
 from .package_plans import executable_release
 from .plans import plan_context, read_plan, sign_plan
+from .storage_page import place_names, storage_values
 
 bp = Blueprint("backup", __name__)
 RESTORE_STEPS = ("backup", "restore", "install", "check")  # the first one only if data is there (`tools.step`)
@@ -61,14 +62,16 @@ def _module_groups():
 @bp.get("/project-backups")
 def backup_page():
     ws, store = workspace(), containers()
-    snapshots = ws.backups(with_target=False).snapshots()
+    backups = ws.backups(with_target=False)
+    snapshots = backups.snapshots()
     return render_template(
         "backups.html",
+        **storage_values(ws),
+        deleted=backups.deleted_snapshots(),
         groups=snapshot_groups(ws, [entry for entry in snapshots if entry.info]),
         unreadable=[entry for entry in snapshots if not entry.info],
         module_groups=_module_groups(),
         last_export=ws.last_b2_export,
-        retention=RETENTION,
         projects_dir=store.projects_dir,
         backups_dir=store.current.backups,
     )
@@ -175,6 +178,16 @@ def delete_snapshot():
     return redirect("/project-backups?done=snapshot-deleted")
 
 
+@bp.post("/project-backups/undelete-snapshot")
+def undelete_snapshot():
+    try:
+        workspace().backups(with_target=False).undelete_snapshot(request.form.get("snapshot", ""))
+    except BackupError:
+        abort(404, "internal snapshot not found")
+    persist_project()
+    return redirect("/project-backups?done=snapshot-undeleted")
+
+
 @bp.post("/project-backups/delete-export")
 def delete_module_backup():
     if request.form.get("confirmed") != "yes":
@@ -185,6 +198,7 @@ def delete_module_backup():
         )
     except BackupError:
         abort(404, "App export not found.")
+    persist_project()
     return redirect("/project-backups?done=export-deleted")
 
 
@@ -220,7 +234,7 @@ def internal_restore_plan():
             "scope": planned.scope,
             "save_current": save_current,
             "context": plan_context(planned.package, planned.current),
-            "sha256": _sha256(artifact),
+            "sha256": backups.fingerprint(artifact),
         }
     )
     other_release = bool(planned) and planned.package.release_tag != planned.current.release_tag
@@ -241,6 +255,7 @@ def internal_restore_plan():
         diff=diff,
         other_release=other_release,
         plan_token=plan_token,
+        place=None if artifact.is_file() else place_names(ws.state.storage)[backups.places(artifact.name)[0]],
     )
 
 
@@ -268,7 +283,7 @@ def internal_restore_confirm():
         abort(400, "internal restore confirmation is required")
     ws = workspace()
     artifact = _snapshot(payload.get("snapshot", ""))
-    if _sha256(artifact) != payload.get("sha256"):
+    if ws.backups(with_target=False).fingerprint(artifact) != payload.get("sha256"):
         abort(409, "internal snapshot changed since the restore plan")
     package = ws.known_release(payload["package_id"], payload["version"], payload["release_tag"])
     if plan_context(package, _installed_release(package.id)) != payload.get("context"):
@@ -297,9 +312,9 @@ def create_module_backup(package_id: str):
     ws.require_target()
 
     def task(emit):
-        artifact = ws.backups(emit).create_module_backup(package)
-        emit(f"vpsmith: app export saved: {artifact.name}\n")
-        return Outcome("success", package_id=package.id, artifact=artifact.name)
+        name = ws.backups(emit).create_module_backup(package)
+        emit(f"vpsmith: app export saved: {name}\n")
+        return Outcome("success", package_id=package.id, artifact=name)
 
     return start_stream("backup", task, package=package)
 
@@ -332,16 +347,13 @@ def export_package_secrets(package_id: str):
 @bp.get("/module-backups/<package_id>/<name>")
 def download_module_backup(package_id: str, name: str):
     """App exports are encrypted at rest; the download is the package's plaintext archive."""
+    backups = workspace().backups(with_target=False)
+    external = backups.external_export(package_id, name)
+    if external is not None:
+        headers = {"Content-Disposition": f"attachment; filename={name}"}
+        return Response(chunks(*external), mimetype="application/x-tar", headers=headers)
     try:
-        archive = workspace().backups(with_target=False).open_module_backup(package_id, name)
+        archive = backups.open_module_backup(package_id, name)
     except BackupError:
         abort(404)
     return send_file(archive, as_attachment=True, download_name=name.removesuffix(".age"), mimetype="application/zstd")
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

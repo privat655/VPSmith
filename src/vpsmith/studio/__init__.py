@@ -21,10 +21,12 @@ from werkzeug.exceptions import (
 from vpsmith.platform.ansible import AnsibleError
 from vpsmith.platform.backup import BackupError
 from vpsmith.platform.containers import ContainerError, ContainerStore
+from vpsmith.platform.external import ExternalError
 from vpsmith.platform.gitsync import GitSyncError
 from vpsmith.platform.lifecycle import LifecycleError
 from vpsmith.platform.manifest import PackageError
 from vpsmith.platform.operations import OperationRegistry
+from vpsmith.platform.project_copies import copy_project_file
 from vpsmith.platform.runner import RunnerError
 from vpsmith.platform.secrets import SecretsError
 from vpsmith.platform.workspace import WorkspaceError
@@ -38,6 +40,7 @@ from .texts import live_title, op_label, status_label, step_hint, step_label
 PLATFORM_ERRORS = (
     (SecretsError, 400, "secret operation failed"),
     (BackupError, 400, None),
+    (ExternalError, 400, None),
     (RunnerError, 400, None),
     (LifecycleError, 409, None),
     (AnsibleError, 400, None),
@@ -102,6 +105,7 @@ def create_app(data_dir: Path | None = None, config: Mapping | None = None) -> F
     # start ticket it writes beside the access file; the access key itself never reaches a command line.
     # Studio accepts the ticket only from its own user (`guards._from_other_user`).
     ticket_file = Path(access_file).with_name("ticket") if access_file else None
+    containers.after_seal = lambda project, sealed: copy_project_file(project.path, sealed, project.backups)
     process = _StudioProcess(app, containers, access_file, ticket_file)
     app.extensions["vpsmith_shutdown"] = process.shutdown
     app.extensions["vpsmith_announce"] = process.announce
@@ -127,6 +131,7 @@ def create_app(data_dir: Path | None = None, config: Mapping | None = None) -> F
         "setup.recover_project",
         "setup.discard_unsealed",
         "backup.import_project_backup",
+        "found.find_projects",
     )(home)
     lock_views(app, containers)
     return app
@@ -134,17 +139,35 @@ def create_app(data_dir: Path | None = None, config: Mapping | None = None) -> F
 
 def _register_pages(app: Flask) -> None:
     from .routes_backup import bp as backup_bp
+    from .routes_found import bp as found_bp
     from .routes_packages import bp as packages_bp
     from .routes_setup import bp as setup_bp
+    from .routes_storage import PROVIDERS
+    from .routes_storage import bp as storage_bp
     from .routes_target import bp as target_bp
 
     app.register_blueprint(setup_bp)
     app.register_blueprint(target_bp)
     app.register_blueprint(packages_bp)
     app.register_blueprint(backup_bp)
-    app.jinja_env.globals.update(_=_, plural=plural, step_label=step_label, step_hint=step_hint, live_title=live_title)
+    app.register_blueprint(storage_bp)
+    app.register_blueprint(found_bp)
+    app.jinja_env.globals.update(
+        _=_,
+        plural=plural,
+        step_label=step_label,
+        step_hint=step_hint,
+        live_title=live_title,
+        storage_providers=PROVIDERS,
+    )
     app.jinja_env.filters.update(
-        op_label=op_label, status_label=status_label, translated=translated, local_time=local_time, when=when, size=size
+        op_label=op_label,
+        status_label=status_label,
+        translated=translated,
+        local_time=local_time,
+        when=when,
+        size=size,
+        place_name=lambda place, places: places.get(place, place),
     )
     app.register_error_handler(FormError, form_rejected)
     for exception, code, message in PLATFORM_ERRORS:

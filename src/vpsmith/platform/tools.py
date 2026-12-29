@@ -95,14 +95,15 @@ def _bound_cancellation() -> Cancellation:
 
 
 @contextmanager
-def stream(argv: Sequence[str | os.PathLike[str]]):
+def stream(argv: Sequence[str | os.PathLike[str]], *, env: dict[str, str | None] | None = None):
     """A command's binary stdout, read once and never held as a whole.
 
     A reader that leaves early (for example after the first archive member) stops the command;
     a command whose whole output was read must succeed, otherwise ``OSError`` follows.
     """
     command = [os.fspath(part) for part in argv]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    process_env = ProcessOptions(env=env).process_env()
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=process_env)
     complete = False
     try:
         yield process.stdout
@@ -114,6 +115,12 @@ def stream(argv: Sequence[str | os.PathLike[str]]):
         returncode = process.wait()
     if complete and returncode:
         raise OSError(f"{command[0]} failed with exit code {returncode}")
+
+
+def chunks(argv: Sequence[str | os.PathLike[str]], env: dict[str, str | None] | None = None):
+    """The output of a command in pieces. If the command fails, the last read raises, so no part looks complete."""
+    with stream(argv, env=env) as output:
+        yield from iter(lambda: output.read(1024 * 1024), b"")
 
 
 class OutputBuffer:

@@ -17,6 +17,7 @@ import tempfile
 import threading
 import unicodedata
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -109,6 +110,8 @@ class ContainerStore:
         self._open: OpenContainer | None = None
         self._password: str | None = None
         self._lock = threading.RLock()
+        # Gets the open project and its sealed file after an operation and before a close deletes the working copy.
+        self.after_seal: Callable[[OpenContainer, Path], None] | None = None
         self._claim_data_dir()
 
     @property
@@ -234,6 +237,12 @@ class ContainerStore:
         self._pack(project.path, password, destination)
         return destination
 
+    def share_sealed(self) -> None:
+        """Give the sealed file of the open project to `after_seal`."""
+        project, _password = self._require_open()
+        if self.after_seal is not None:
+            self.after_seal(project, self._container(project.name))
+
     def change_password(self, current: str, new: str) -> None:
         """Seal the open project with a new password.
 
@@ -260,6 +269,7 @@ class ContainerStore:
                 return
             project = self._open
             self._persist(project)
+            self.share_sealed()
             self._open = None
             self._password = None
             self._delete(project.path)

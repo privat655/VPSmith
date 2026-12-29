@@ -34,7 +34,7 @@ Die Werte der Secrets gehören dem Package, das sie deklariert. Zwei Packages d�
 
 ## Studio aus dem Quellcode starten
 
-Verwende Python ab 3.12, eine virtuelle Umgebung und GNU Make. Für die Systemwerkzeuge brauchst du Git, OpenSSH, `age`, `age-keygen`, `tar`, `zstd`, `script` und für GitHub zusätzlich `gh`. Führe die Befehle im Stammverzeichnis des Klons aus.
+Verwende Python ab 3.12, eine virtuelle Umgebung und GNU Make. Für die Systemwerkzeuge brauchst du Git, OpenSSH, `age`, `age-keygen`, `tar`, `zstd`, `restic`, `rclone`, `script` und für GitHub zusätzlich `gh`. Führe die Befehle im Stammverzeichnis des Klons aus.
 
 ```sh
 python3 -m venv .venv

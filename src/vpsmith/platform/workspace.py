@@ -16,9 +16,10 @@ from functools import cached_property
 from pathlib import Path
 
 from .ansible import AnsibleTarget, reset_known_host
-from .backup import BackupTools
+from .backup import BackupPlaces, BackupTools
 from .backup_manager import BackupManager
 from .bootstrap import ensure_ssh_keypair, render_cloud_init
+from .external import ExternalStore, StorageAccess, storage_accesses
 from .files import write_durably
 from .gitsync import (
     GitRepo,
@@ -133,6 +134,7 @@ class Workspace:
     def save(self, state: State) -> None:
         save_state(self.path, state)
         self.__dict__["state"] = state
+        self.__dict__.pop("storage_accesses", None)
 
     def reload(self) -> State:
         self.__dict__.pop("state", None)
@@ -502,13 +504,24 @@ class Workspace:
         self.__dict__["token"] = access.token
 
     # Backups ------------------------------------------------------------------------
+    @cached_property
+    def storage_accesses(self) -> dict[str, StorageAccess]:
+        return storage_accesses(self.path, self.state.project_name, self.state.storage)
+
     def backups(self, emit=None, *, with_target: bool = True):
         """Safety points and app exports; restore verifies its releases against the catalog (``known_release``)."""
         return BackupManager(
             self.path,
             self.target if with_target else None,
             backups=self.backups_dir,
-            tools=BackupTools(release_resolver=self.known_release, output_callback=emit),
+            tools=BackupTools(
+                release_resolver=self.known_release,
+                output_callback=emit,
+                places=BackupPlaces(
+                    self.state.storage,
+                    {storage_id: ExternalStore(access) for storage_id, access in self.storage_accesses.items()},
+                ),
+            ),
         )
 
     # Secrets ------------------------------------------------------------------------

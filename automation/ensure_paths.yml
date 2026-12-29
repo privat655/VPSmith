@@ -1,0 +1,12 @@
+---
+# After a loss of data, a declared folder can be missing. A restore first saves the current state, and an empty folder
+# then stands for the missing one. Folders that are there stay as they are.
+- name: Make missing VPSmith persistent paths
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Make the missing folders
+      ansible.builtin.command:
+        argv: "{{ ['mkdir', '-p', '--'] + vpsmith_persistent_paths }}"
+      changed_when: false

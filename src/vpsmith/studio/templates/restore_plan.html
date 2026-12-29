@@ -5,7 +5,7 @@
 {% block head %}{% if diff %}<link rel="stylesheet" href="/static/vendor/diff2html.min.css">{% endif %}{% endblock %}
 {% block content %}
   <h1>{{ _("Sicherung von {package} zurückspielen", package=name) }}</h1>
-  <p class="aside">{{ info.created_at|local_time }}, {{ info.package_version }}, {{ info.size_bytes|size }}</p>
+  <p class="aside">{{ info.created_at|local_time }}, {{ info.package_version }}, {{ info.size_bytes|size }}{% if place %}, {{ _("kommt direkt aus {place}", place=place) }}{% endif %}</p>
   {% if blocked %}
     <div class="error" role="alert"><p>{{ blocked|translated }}</p></div>
     <div class="actions"><a class="button" href="/project-backups">{{ _("Zurück") }}</a></div>

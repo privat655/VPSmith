@@ -20,6 +20,7 @@ from vpsmith.platform.manifest import PACKAGE_SCHEMA, PackageError, _parse_manif
 from vpsmith.platform.migrations import FormatError, migrate_project, upgrade_document
 from vpsmith.platform.secrets import ensure_local_age_identity, load_optional_secrets, merge_secret_values
 from vpsmith.platform.state import load_state
+from vpsmith.platform.storage_settings import StorageSettings
 
 PASSWORD = "correct horse battery staple"
 
@@ -44,11 +45,11 @@ def raise_schema(workspace: Path) -> None:
 class FormatVersionTests(unittest.TestCase):
     def setUp(self):
         self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (self.workspace / "state.json").write_text(json.dumps({"schema": 3, "project_name": "alpha"}))
+        (self.workspace / "state.json").write_text(json.dumps({"schema": 4, "project_name": "alpha"}))
 
     def test_a_current_or_unreadable_project_is_left_to_the_state_validation(self):
         self.assertIsNone(migrate_project(self.workspace))
-        set_schema(self.workspace, "3")
+        set_schema(self.workspace, "4")
         self.assertIsNone(migrate_project(self.workspace))
         (self.workspace / "state.json").write_text("{")
         self.assertIsNone(migrate_project(self.workspace))
@@ -64,8 +65,8 @@ class FormatVersionTests(unittest.TestCase):
         self.assertEqual(json.loads((self.workspace / "state.json").read_text())["schema"], 3)
 
     def test_a_newer_or_dropped_project_format_is_refused_unchanged(self):
-        set_schema(self.workspace, 4)
-        with self.assertRaisesRegex(FormatError, "newer VPSmith version.*format 4.*up to format 3"):
+        set_schema(self.workspace, 5)
+        with self.assertRaisesRegex(FormatError, "newer VPSmith version.*format 5.*up to format 4"):
             migrate_project(self.workspace)
         set_schema(self.workspace, 1)
         with self.assertRaisesRegex(FormatError, "format 1, which this VPSmith version does not read any more"):
@@ -105,13 +106,13 @@ class ContainerMigrationTests(unittest.TestCase):
     def test_opening_upgrades_in_scratch_and_reports_the_older_format(self):
         opened = self.store.open("alpha", PASSWORD)
         self.assertEqual(opened.migrated_from, 1)
-        self.assertEqual(load_state(opened.path).schema, 3)
+        self.assertEqual(load_state(opened.path).schema, 4)
         self.store.close()  # sealed in the current format
         self.assertIsNone(self.store.open("alpha", PASSWORD).migrated_from)
 
     def test_a_newer_project_is_refused_and_leaves_no_workspace(self):
         project = self.store.open("alpha", PASSWORD)
-        set_schema(project.path, 4)
+        set_schema(project.path, 5)
         self.store.close()
         with self.assertRaisesRegex(ContainerError, "newer VPSmith version"):
             self.store.open("alpha", PASSWORD)
@@ -132,6 +133,16 @@ class ContainerMigrationTests(unittest.TestCase):
         later = ContainerStore(self.data)  # the Studio that ended without sealing is gone
         self.assertEqual(later.unsealed, ("alpha",))
         self.assertEqual(later.recover("alpha", PASSWORD).migrated_from, 1)
+
+    def test_a_project_of_format_3_keeps_its_backups_on_this_machine(self):
+        project = self.store.open("alpha", PASSWORD)
+        state = json.loads((project.path / "state.json").read_text())
+        del state["storage"]
+        (project.path / "state.json").write_text(json.dumps({**state, "schema": 3}))
+        self.store.close()
+        opened = self.store.open("alpha", PASSWORD)
+        self.assertEqual(opened.migrated_from, 3)
+        self.assertEqual(load_state(opened.path).storage, StorageSettings())
 
 
 class SecretOwnershipTests(unittest.TestCase):
@@ -157,7 +168,7 @@ class SecretOwnershipTests(unittest.TestCase):
         stored = {"postgres_password": "shared", "old_key": "for a safety point", "__vpsmith_github_pat": "token"}
         merge_secret_values(self.workspace, None, stored)
         self.assertEqual(migrate_project(self.workspace), 2)
-        self.assertEqual(load_state(self.workspace).schema, 3)
+        self.assertEqual(load_state(self.workspace).schema, 4)
         values = {name: load_optional_secrets(self.workspace, name, stored) for name in ("n8n", "forgejo", "later")}
         self.assertEqual(
             values,

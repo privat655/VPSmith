@@ -17,6 +17,7 @@ from vpsmith.platform.overview import (
     stale_snapshots,
     summarize_git,
 )
+from vpsmith.platform.project_copies import read_copies
 from vpsmith.platform.workspace import PackageStatus, Workspace
 
 from .i18n import _, plural, when
@@ -176,12 +177,24 @@ def export_reminder(ws: Workspace) -> str | None:
     target = ws.state.target
     if target is None or target.core is None:
         return None
+    if _has_copy(ws):
+        return None
     age = days_since(ws.last_b2_export)
     if age is None:
         return _("Die Projektdatei wurde noch nie exportiert.")
     if age > EXPORT_REMINDER_DAYS:
         return _("Die Projektdatei wurde zuletzt vor {count} Tagen exportiert.", count=age)
     return None
+
+
+def _has_copy(ws: Workspace) -> bool:
+    """An external storage has the newest project file, or a recent one if the last attempt failed."""
+    copies, settings = read_copies(ws.backups_dir), ws.state.storage
+    selected = [copies.get(storage, {}) for storage in settings.project_file]
+    return any(
+        copy.get("at") and (not copy.get("error") or days_since(copy["at"]) <= EXPORT_REMINDER_DAYS)
+        for copy in selected
+    )
 
 
 def _snapshot_reminder(ws: Workspace, history: list[dict], snapshots: list, names: dict) -> str | None:

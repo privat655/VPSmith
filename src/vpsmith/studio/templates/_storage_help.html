@@ -1,0 +1,10 @@
+<details {% if not storage %}open{% endif %}>
+  <summary>{{ _("So legst du den Zugang bei Backblaze an") }}</summary>
+  <ol>
+    <li>{{ _("Wähle beim Registrieren die Region EU Central. Sie lässt sich später nicht ändern.") }}</li>
+    <li>{{ _("Lege einen privaten Bucket an und stelle bei seinen Lifecycle Settings ein, dass nur die letzte Version bleibt. Sonst bezahlst du gelöschte Daten weiter.") }}</li>
+    <li>{{ _("Erstelle unter Application Keys einen Schlüssel, der nur für diesen Bucket gilt, mit Lese- und Schreibrecht.") }}</li>
+    <li><strong>{{ _("Erhöhe unter Caps & Alerts die täglichen Limits.") }}</strong> {{ _("Ohne das gibt Backblaze nur 1 GB pro Tag heraus, und eine große Sicherung lässt sich im Notfall nicht zurückspielen.") }}</li>
+  </ol>
+  <p class="aside">{{ _("Bewahre die Zugangsdaten auch außerhalb dieses Rechners auf. Auf einem neuen Rechner brauchst du sie zusammen mit dem Projekt-Passwort.") }}</p>
+</details>

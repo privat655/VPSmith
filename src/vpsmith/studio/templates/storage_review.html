@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active_area = "backups" %}
+{% block title %}{{ _("Das ändert sich") }}{% endblock %}
+{% block content %}
+  <h1>{{ _("Das ändert sich") }}</h1>
+  <ul class="rows">
+    {% for cause, title in (('update', _("Sicherung vor einem Update")), ('manual', _("Manuelle Sicherung"))) %}
+      {% set plan = settings.plan(cause) %}
+      <li><strong>{{ title }}</strong><span>{% if plan.local %}{{ places['local'] }}{% if plan.storages %}, {% endif %}{% endif %}{% for id in plan.storages %}{{ places[id] }}{% if not loop.last %}, {% endif %}{% endfor %}, {{ _("letzte {count} je Package", count=plan.keep) }}{% if plan == old.plan(cause) %} ({{ _("wie bisher") }}){% endif %}</span></li>
+    {% endfor %}
+    <li><strong>{{ _("Projektdatei") }}</strong><span>{{ places['local'] }}{% for id in settings.project_file %}, {{ places[id] }}{% endfor %}{% if settings.project_file == old.project_file %} ({{ _("wie bisher") }}){% endif %}</span></li>
+    {% if settings.storages %}<li><strong>{{ _("Gelöschte Sicherungen") }}</strong><span>{{ _("sofort endgültig löschen") if settings.keep_deleted_days == 0 else _("noch {days} Tage wiederherstellbar", days=settings.keep_deleted_days) }}</span></li>{% endif %}
+  </ul>
+  {% if removed or removed_exports %}
+    <p>{{ _("Diese Sicherungen löscht Studio bei der nächsten Sicherung ihres Packages:") }}</p>
+    <ul class="rows">{% for entry in removed %}<li class="bad"><strong>{{ entry.info.package_id }}</strong><span>{{ entry.info.created_at|local_time }}, {{ entry.info.package_version }}, {{ entry.size_bytes|size }}</span></li>{% endfor %}{% for artifact in removed_exports %}<li class="bad"><strong>{{ artifact.name }}</strong><span>{{ artifact.created|local_time }}, {{ artifact.size|size }}</span></li>{% endfor %}</ul>
+  {% endif %}
+  <form method="post" action="/storage/confirm">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="plan_token" value="{{ plan_token }}">
+    {% if left_here %}
+      <div role="radiogroup" aria-labelledby="old-backups">
+        <p id="old-backups">{{ plural(left_here|length, "Auf diesem Rechner liegt noch 1 Sicherung mit {size}, die hier nicht mehr vorgesehen ist:", "Auf diesem Rechner liegen noch {count} Sicherungen mit {size}, die hier nicht mehr vorgesehen sind:", size=left_here|sum(attribute='size_bytes')|size) }}</p>
+        <label class="check"><input type="radio" name="old_backups" value="keep" checked><span>{{ _("Hier liegen lassen, bis neuere Sicherungen sie ablösen") }}</span></label>
+        <label class="check"><input type="radio" name="old_backups" value="replace"><span>{{ _("Hier löschen, sobald ihr Package eine neue externe Sicherung hat") }}</span></label>
+      </div>
+    {% endif %}
+    <div class="actions"><button class="main">{{ _("Speichern") }}</button><a class="text" href="/storage">{{ _("Zurück") }}</a></div></form>
+{% endblock %}

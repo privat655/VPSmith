@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 
+from .checks import ModelError
 from .files import write_durably
-from .model import ModelError, State
+from .model import State
 
 STATE_FILE = "state.json"
 

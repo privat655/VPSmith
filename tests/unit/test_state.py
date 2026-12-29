@@ -2,13 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vpsmith.platform.model import (
-    GitSource,
-    ModelError,
-    PackageRef,
-    State,
-    TargetState,
-)
+from vpsmith.platform.checks import ModelError
+from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.state import StateError, load_state, save_state
 
 

@@ -63,7 +63,7 @@ def used_texts():
 SOURCES = (STUDIO, STUDIO.parent / "platform")
 # These messages are for the author of a package or name a damaged internal file. They stay English in each language,
 # except the ones that have a text in `de.json`.
-ENGLISH_ONLY = frozenset({"manifest.py", "model.py", "state.py", "secrets.py"})
+ENGLISH_ONLY = frozenset({"manifest.py", "model.py", "checks.py", "storage_settings.py", "state.py", "secrets.py"})
 REPORTED = re.compile(r"(?<!Value)(?<!OS)(?<!Read)Error$|^SnapshotUnhealthy$|^Cancelled$")
 # The functions that make an error from a message, with the position of the message in their arguments.
 MESSAGE_AT = {"abort": 1, "_command": 1, "_execute": 1, "_generated": 1, "_read_json": 1, "finish_unstarted": 1}

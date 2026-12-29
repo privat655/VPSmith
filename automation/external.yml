@@ -1,0 +1,44 @@
+---
+# The backups of the target go from the target to the external storage. They never go through the management station.
+- name: Work with the external storage
+  hosts: managed
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Look for restic
+      ansible.builtin.command: restic version
+      changed_when: false
+      failed_when: false
+      register: vpsmith_restic
+
+    - name: Install restic
+      when: vpsmith_restic.rc != 0
+      ansible.builtin.package:
+        name: restic
+        state: present
+        update_cache: true
+
+    - name: Read the version of restic
+      ansible.builtin.command: restic version
+      changed_when: false
+      register: vpsmith_restic
+
+    # `restore --delete` and exact exit codes came with 0.17.
+    - name: Require restic 0.17 or newer
+      ansible.builtin.assert:
+        that: (vpsmith_restic.stdout | regex_search('[0-9]+\.[0-9]+')) is version('0.17', '>=')
+        fail_msg: "The external storage needs restic 0.17 or newer on the server, for example from Ubuntu 26.04."
+        quiet: true
+
+    # A cancelled operation can leave its restic process behind. Two of them must not work at the same time.
+    - name: Stop what a cancelled operation left behind
+      ansible.builtin.command: systemctl stop vpsmith-external.service
+      changed_when: false
+      failed_when: false
+
+    - name: Do each step
+      ansible.builtin.include_tasks: external_step.yml
+      loop: "{{ vpsmith_external_steps | map('from_json') }}"
+      loop_control:
+        loop_var: vpsmith_step
+        label: "{{ vpsmith_step.label }}"

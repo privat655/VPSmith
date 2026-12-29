@@ -16,6 +16,7 @@ from vpsmith.platform.workspace import PackageStatus, Workspace
 from .common import secret_rows
 from .overview_page import PackageRow
 from .package_files import checked_package, editable_path
+from .storage_page import place_names
 
 
 def shown_package(ws: Workspace, root: Path, package_id: str) -> tuple[ModulePackage | None, InvalidPackage | None]:
@@ -69,6 +70,7 @@ def package_view(ws: Workspace, package: ModulePackage, broken: InvalidPackage |
         "has_export": "export-secrets" in playbooks,
         "export_package": status.export,
         "snapshots": _package_snapshots(ws, package_id),
+        "places": place_names(state.storage),
         "file_count": sum(1 for path in package.path.rglob("*") if path.is_file()),
     }
 

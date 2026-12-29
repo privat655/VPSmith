@@ -56,10 +56,22 @@ def _declared_secrets(workspace: Path, target: dict) -> dict[str, set[str]]:
     return declared
 
 
+def _local_backups_only(workspace: Path) -> None:
+    """Format 4 has the settings of the external storage. A project of format 3 keeps all its backups on this machine.
+
+    A missing `storage` in the state stands for these settings, thus only the number changes.
+    """
+    try:
+        state = json.loads((workspace / STATE_FILE).read_text(encoding="utf-8"))
+        write_durably(workspace / STATE_FILE, json.dumps({**state, "schema": 4}).encode())
+    except (OSError, ValueError, TypeError) as exc:
+        raise FormatError(f"Could not upgrade the project state: {exc}") from exc
+
+
 # The schema of state.json versions everything inside a project container or exported project file.
 PROJECT_FORMAT = SCHEMA_VERSION
 # Step N upgrades a workspace in place from format N to N + 1, its state.json included.
-PROJECT_STEPS: dict[int, Callable[[Path], None]] = {2: _secrets_per_package}
+PROJECT_STEPS: dict[int, Callable[[Path], None]] = {2: _secrets_per_package, 3: _local_backups_only}
 # Step N upgrades a snapshot manifest (internal snapshot schema N) or a module.yaml (package schema N).
 SNAPSHOT_STEPS: dict[int, Callable[[dict], dict]] = {}
 PACKAGE_STEPS: dict[int, Callable[[dict], dict]] = {}

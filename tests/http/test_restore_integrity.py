@@ -11,13 +11,16 @@ import yaml
 from support import STUB_PLAYBOOK, Absent, StudioTestBase, ansible_vars, local_release, plan_token
 
 from vpsmith.platform.ansible import AnsibleTarget
-from vpsmith.platform.backup import RETENTION, BackupError, BackupTools
+from vpsmith.platform.backup import BackupError, BackupTools
 from vpsmith.platform.backup_manager import BackupManager
 from vpsmith.platform.gitsync import GitRepo, initialize_repository
 from vpsmith.platform.history import HistoryEntry, append_history, read_history, runs
 from vpsmith.platform.model import GitSource, PackageRef, State, TargetState
 from vpsmith.platform.releases import ReleaseRef, materialize_release
 from vpsmith.platform.state import load_state, save_state
+from vpsmith.platform.storage_settings import StorageSettings
+
+RETENTION = StorageSettings().manual.keep
 
 
 @dataclass(frozen=True)
@@ -165,10 +168,12 @@ class RestoreIntegrityTests(StudioTestBase):
         page = self.plan(artifact)
         self.assert_planned(page, "Heutige Daten sichern", "/srv/restore-app/new-data", "fehlt in der Sicherung")
         self.assertEqual(self.confirm(page).status_code, 303)
-        self.assertEqual(self.playbooks(), ["stop.yml", "backup.yml", "restore.yml", "apply.yml", "validate.yml"])
-        for step in (1, 2):  # the current data is saved, then replaced
+        self.assertEqual(
+            self.playbooks(), ["ensure_paths.yml", "stop.yml", "backup.yml", "restore.yml", "apply.yml", "validate.yml"]
+        )
+        for step in (2, 3):  # the current data is saved, then replaced
             self.assertEqual(self.executed[step][1]["vpsmith_persistent_paths"], ["/srv/restore-app/new-data"])
-        self.assertEqual(self.executed[2][1]["vpsmith_archive_paths"], [])  # its release declares no path to extract
+        self.assertEqual(self.executed[3][1]["vpsmith_archive_paths"], [])  # its release declares no path to extract
         self.assertEqual(load_state(self.project).target.apps[0].version, "1.0.0")
         [*_, (run, steps)] = runs(read_history(self.project))  # "Verlauf" names the restore, its steps below
         self.assertEqual((run["operation"], run["status"]), ("restore", "success"))
@@ -397,7 +402,7 @@ class RestoreIntegrityTests(StudioTestBase):
         self.failing = {"backup.yml"}
         response = self.send_confirmation(self.plan(artifact))
         self.assert_failed(response, "The backup of the current state failed, the restore did not run")
-        self.assertEqual(self.playbooks(), ["stop.yml", "backup.yml", "start.yml"])
+        self.assertEqual(self.playbooks(), ["ensure_paths.yml", "stop.yml", "backup.yml", "start.yml"])
         self.assertEqual(load_state(self.project).target.apps[0].version, "2.0.0")
 
     def test_a_safety_point_stays_when_its_package_fails_the_check_afterwards(self):
